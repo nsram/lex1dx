@@ -11,7 +11,11 @@ private[lex1dx] object SigGroup:
     else
       val e = math.floor(math.log10(math.abs(x))).toInt
       val q = math.pow(10.0, (e - s + 1).toDouble)
-      math.rint(x / q) * q
+      // Vanishing quantum (subnormals near Double.MIN_VALUE): group by exact equality.
+      if !(q > 0.0) || q.isInfinite || q.isNaN then x
+      else
+        val key = math.rint(x / q) * q
+        if key.isNaN || key.isInfinite then x else key
 
   final case class Groups(start: Array[Int], mean: Array[Double], w: Array[Double])
 
@@ -23,8 +27,9 @@ private[lex1dx] object SigGroup:
     var i = 0
     while i < n do
       val kk = sigKey(sorted(i), sig)
-      var j = i
-      var s = 0.0
+      // Always consume the first observation so a NaN key cannot stall.
+      var j = i + 1
+      var s = sorted(i)
       while j < n && sigKey(sorted(j), sig) == kk do
         s += sorted(j)
         j += 1

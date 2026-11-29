@@ -1,3 +1,15 @@
+# lex1dx 0.1.5
+
+* Serial bug-fix release (same C++ core as the Python package). Refine no
+  longer undoes a unique exact-DP optimum on mixed-scale inputs in
+  full-precision Exact mode; tie moves are re-checked in bin-local
+  coordinates.
+* Reported means and SSE are computed from the raw observations with a
+  bin-local origin, so mixed-scale and overflow cases no longer return 0
+  or NaN.
+* Sig5 grouping at a vanishing decimal quantum always advances and groups
+  by exact equality.
+
 # lex1dx 0.1.4
 
 * When the default Wilber solver's λ search fails (an empty interval, typically

@@ -259,3 +259,37 @@ def test_skipped_dp_solver_used_mirrors_request():
     assert cck.solver_used == "ckmeans"
 
 
+
+
+def test_review_exact_preserves_dp():
+    x = np.array([1.0, 10.0, 11.0, 1e9])
+    for solver in ("ckmeans", "wilber"):
+        r = lex1dx.cluster(x, 3, mode="exact", solver=solver)
+        assert list(r.bounds) == [0, 1, 3, 4]
+        assert abs(r.sse - 0.5) < 1e-12
+        assert r.moves == 0
+
+
+def test_review_bin_local_summaries():
+    r = lex1dx.cluster(np.array([1.0, 2.0, 1e18]), 2, mode="exact", solver="ckmeans")
+    assert list(r.bounds) == [0, 2, 3]
+    assert abs(r.centers[0] - 1.5) < 1e-12
+    assert r.centers[1] == 1e18
+    assert abs(r.sse - 0.5) < 1e-12
+    rmax = lex1dx.cluster(np.array([np.finfo(float).max, np.finfo(float).max]), 1, mode="exact")
+    assert not np.isnan(rmax.centers[0])
+    assert rmax.centers[0] == np.finfo(float).max
+    assert rmax.sse == 0.0
+    rw = lex1dx.cluster(np.array([2.0, 3.0]), 1, weights=np.array([1e308, 1.0]), mode="exact")
+    assert not np.isnan(rw.centers[0]) and not np.isnan(rw.sse)
+    assert abs(rw.centers[0] - 2.0) < 1e-9
+
+
+def test_assign_rejects_nan():
+    r = lex1dx.cluster(np.array([1.0, 2.0, 3.0, 4.0]), 2, mode="exact")
+    assert r.assign(1.0) == 0
+    assert r.assign(2.5) == 1
+    with pytest.raises(ValueError, match="NaN"):
+        r.assign(np.nan)
+    with pytest.raises(ValueError, match="NaN"):
+        r.assign(np.array([1.0, np.nan]))

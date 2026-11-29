@@ -109,8 +109,14 @@ private[lex1dx] final class Refine(a: Atoms, b: Array[Int], tolerance: Double, o
             firstDelta(lo) + shift(nl, r, nr, br)
         val larger = best >= 0 && (nr > bestR || (nr == bestR && nl > bestL))
         if tie then
-          if (nr > r || (nr == r && nl > l)) && math.abs(delta) <= tieEps * mag && (best < 0 || larger) then
-            best = j; bestL = nl; bestR = nr
+          if (nr > r || (nr == r && nl > l)) && math.abs(delta) <= tieEps * mag then
+            // Re-evaluate in bin-local coordinates of the affected bins.
+            val before = localWindowSse(al, l, r, br, hasB)
+            val after = localWindowSse(al, nl, nr, br, hasB)
+            val loc = after - before
+            val locMag = math.abs(before) + math.abs(after)
+            if math.abs(loc) <= tieEps * locMag && (best < 0 || larger) then
+              best = j; bestL = nl; bestR = nr
         else if best < 0 || delta < bestDelta || (delta == bestDelta && larger) then
           best = j; bestDelta = delta; bestMag = mag; bestL = nl; bestR = nr
       j += 1
@@ -121,6 +127,63 @@ private[lex1dx] final class Refine(a: Atoms, b: Array[Int], tolerance: Double, o
       onMove(b)
       true
     else false
+
+
+  /** Raw SSE of elements [lo, hi) about their mean, using a bin-local origin. */
+  private def localSse(lo: Int, hi: Int): Double =
+    if hi <= lo then 0.0
+    else
+      val origin = a.sorted(lo)
+      if a.weighted then
+        var wscale = 0.0
+        var xscale = 0.0
+        var e = lo
+        while e < hi do
+          if a.elemWeight(e) > wscale then wscale = a.elemWeight(e)
+          val ad = math.abs(a.sorted(e) - origin)
+          if ad > xscale then xscale = ad
+          e += 1
+        if !(wscale > 0.0) || !(xscale > 0.0) then 0.0
+        else
+          var W = 0.0
+          var S = 0.0
+          var Q = 0.0
+          e = lo
+          while e < hi do
+            val wt = a.elemWeight(e) / wscale
+            val t = (a.sorted(e) - origin) / xscale
+            W += wt
+            S += wt * t
+            Q += wt * t * t
+            e += 1
+          if !(W > 0.0) then 0.0
+          else
+            val s = Q - S * S / W
+            wscale * xscale * xscale * (if s > 0 then s else 0.0)
+      else
+        var xscale = 0.0
+        var e = lo
+        while e < hi do
+          val ad = math.abs(a.sorted(e) - origin)
+          if ad > xscale then xscale = ad
+          e += 1
+        if !(xscale > 0.0) then 0.0
+        else
+          val n = (hi - lo).toDouble
+          var S = 0.0
+          var Q = 0.0
+          e = lo
+          while e < hi do
+            val t = (a.sorted(e) - origin) / xscale
+            S += t
+            Q += t * t
+            e += 1
+          val s = Q - S * S / n
+          xscale * xscale * (if s > 0 then s else 0.0)
+
+  private def localWindowSse(al: Int, l: Int, r: Int, br: Int, hasB: Boolean): Double =
+    val s = localSse(al, l) + localSse(l, r)
+    if hasB then s + localSse(r, br) else s
 
   /** SSE change from moving the bound between bins `lo until mid` and `mid until hi` to `to`
     * (one piece of k elements with value g). Closed form: k n2/(n2+k) (g-m2)^2 - k n1/(n1-k) (g-m1)^2,
@@ -139,8 +202,9 @@ private[lex1dx] final class Refine(a: Atoms, b: Array[Int], tolerance: Double, o
       val m2 = if right then a.mean(lo, mid) else a.mean(mid, hi)
       val w1 = k * n1 / (n1 - k)
       val w2 = k * n2 / (n2 + k)
-      val s1 = math.abs(g) + math.abs(m1)
-      val s2 = math.abs(g) + math.abs(m2)
+      val origin = m2
+      val s1 = math.abs(g - origin) + math.abs(m1 - origin)
+      val s2 = math.abs(g - origin) + math.abs(m2 - origin)
       mag += w2 * s2 * s2 + w1 * s1 * s1
       w2 * (g - m2) * (g - m2) - w1 * (g - m1) * (g - m1)
 
@@ -163,8 +227,9 @@ private[lex1dx] final class Refine(a: Atoms, b: Array[Int], tolerance: Double, o
         val g = a.value(a.atomId(p0))
         val ww1 = wp * w1 / (w1 - wp)
         val ww2 = wp * w2 / (w2 + wp)
-        val s1 = math.abs(g) + math.abs(m1)
-        val s2 = math.abs(g) + math.abs(m2)
+        val origin = m2
+        val s1 = math.abs(g - origin) + math.abs(m1 - origin)
+        val s2 = math.abs(g - origin) + math.abs(m2 - origin)
         mag += ww2 * s2 * s2 + ww1 * s1 * s1
         ww2 * (g - m2) * (g - m2) - ww1 * (g - m1) * (g - m1)
       else

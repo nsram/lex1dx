@@ -153,4 +153,48 @@ class LexTest extends munit.FunSuite:
     val denom = math.max(ex.sse, r.sse)
     val rel = if denom > 0 then math.abs(r.sse - ex.sse) / denom else 0.0
     if rel < 1e-12 then assert(rel < 1e-12)
+
+  test("finding 1: Exact full-precision preserves the DP cuts on [1,10,11,1e9]"):
+    val x = Array(1.0, 10, 11, 1e9)
+    for solver <- List(Solver.Ckmeans, Solver.Wilber) do
+      val r = Lex.cluster(x, 3, Options(mode = Mode.Exact, solver = solver))
+      assertEquals(r.bounds.toList, List(0, 1, 3, 4))
+      assertEqualsDouble(r.sse, 0.5, 1e-12)
+      assertEquals(r.moves, 0)
+
+  test("finding 2: public means and SSE use a bin-local origin"):
+    val r = Lex.cluster(Array(1.0, 2.0, 1e18), 2, Options(mode = Mode.Exact, solver = Solver.Ckmeans))
+    assertEquals(r.bounds.toList, List(0, 2, 3))
+    assertEqualsDouble(r.means(0), 1.5, 1e-12)
+    assertEqualsDouble(r.means(1), 1e18, 0)
+    assertEqualsDouble(r.sse, 0.5, 1e-12)
+    val rmax = Lex.cluster(Array(Double.MaxValue, Double.MaxValue), 1, Options(mode = Mode.Exact))
+    assert(!rmax.means(0).isNaN)
+    assertEquals(rmax.means(0), Double.MaxValue)
+    assertEquals(rmax.sse, 0.0)
+    val rw = Lex.cluster(Array(2.0, 3.0), 1, Array(1e308, 1.0), Options(mode = Mode.Exact))
+    assert(!rw.means(0).isNaN && !rw.sse.isNaN)
+    assertEqualsDouble(rw.means(0), 2.0, 1e-9)
+
+  test("finding 3: Sig5 on Double.MIN_VALUE advances and keeps distinct subnormals"):
+    val min = java.lang.Double.MIN_VALUE
+    val d2 = java.lang.Math.nextUp(min)
+    val d3 = java.lang.Math.nextUp(d2)
+    val g = SigGroup.group(Array(min, d2, d3), 5)
+    assertEquals(g.start.toList, List(0, 1, 2, 3))
+    val r = Lex.cluster(Array(min, d2, d3), 3, Options(mode = Mode.Sig5))
+    assertEquals(r.k, 3)
+    assertEquals(r.bounds.toList, List(0, 1, 2, 3))
+
+  test("finding 5: assign(NaN) is rejected; defaultM caps at Int.MaxValue"):
+    val r = Lex.cluster(Array(1.0, 2, 3, 4), 2, Options(mode = Mode.Exact))
+    assertEquals(r.assign(1), 0)
+    assertEquals(r.assign(2.5), 1)
+    intercept[IllegalArgumentException]:
+      r.assign(Double.NaN)
+    assertEquals(Lex.defaultM(64), 4096)
+    assertEquals(Lex.defaultM(256), 8192)
+    // 32 * 67108864 = 2147483648, which exceeds Int.MaxValue, so the helper caps.
+    assertEquals(Lex.defaultM(67108864), Int.MaxValue)
+
 end LexTest
