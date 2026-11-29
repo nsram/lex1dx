@@ -2,6 +2,7 @@
 // Extracted from lex_stages.cpp so drivers can share it. Not part of lex1d.
 #pragma once
 #include "detail.hpp"
+#include "par.hpp"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -88,6 +89,7 @@ static std::vector<int> tuned_collapse(const lex::detail::Atoms& a, int target, 
     auto cost = [&](int x) { return a.merge_cost(a.start[prev[x]], a.start[x], a.start[next[x]]); };
 
     auto heap_finish = [&](int& bins) {
+        const auto hf0 = lex::par::clk::now();
         MinHeapDir heap(d);
         for (int x = next[0]; x < d; x = next[x]) heap.append(x, cost(x));
         heap.heapify();
@@ -104,6 +106,7 @@ static std::vector<int> tuned_collapse(const lex::detail::Atoms& a, int target, 
             if (q < d && heap.has(q)) heap.update(q, cost(q));
         }
         if (stats) { stats->passes += 1; stats->merges_per_pass.push_back(merged); }
+        if (auto* pf = lex::par::prof()) { pf->c_heap += lex::par::secs(hf0, lex::par::clk::now()); pf->merges += merged; }
     };
 
     int bins = d;
@@ -112,6 +115,7 @@ static std::vector<int> tuned_collapse(const lex::detail::Atoms& a, int target, 
     while (bins > target) {
         const int need = bins - target;
         if (need <= cutover) { heap_finish(bins); break; }
+        const auto r0 = lex::par::clk::now();
         ids.clear();
         costs.clear();
         for (int x = next[0]; x < d; x = next[x]) {
@@ -119,11 +123,13 @@ static std::vector<int> tuned_collapse(const lex::detail::Atoms& a, int target, 
             costs.push_back(cost(x));
         }
         if (ids.empty()) break;
+        const auto r1 = lex::par::clk::now();
         tmp.assign(costs.begin(), costs.end());
         const std::size_t qi = std::min(tmp.size() - 1,
             static_cast<std::size_t>(q * static_cast<double>(tmp.size())));
         std::nth_element(tmp.begin(), tmp.begin() + qi, tmp.end());
         const double thr = tmp[qi];
+        const auto r2 = lex::par::clk::now();
         int merged = 0;
         bool skip = false;
         for (std::size_t i = 0; i < ids.size() && bins > target; ++i) {
@@ -139,14 +145,24 @@ static std::vector<int> tuned_collapse(const lex::detail::Atoms& a, int target, 
                 skip = true;
             }
         }
+        if (auto* pf = lex::par::prof()) {
+            const auto r3 = lex::par::clk::now();
+            pf->c_cost += lex::par::secs(r0, r1);
+            pf->c_thresh += lex::par::secs(r1, r2);
+            pf->c_merge += lex::par::secs(r2, r3);
+            pf->rounds++;
+            pf->merges += merged;
+        }
         if (merged == 0) { heap_finish(bins); break; }
         if (stats) { stats->passes += 1; stats->merges_per_pass.push_back(merged); }
     }
 
+    const auto w0 = lex::par::clk::now();
     std::vector<int> b(target + 1);
     int j = 0;
     for (int bin = 0; bin < d && j < target; bin = next[bin]) b[j++] = a.start[bin];
     b[target] = a.n;
+    if (auto* pf = lex::par::prof()) pf->c_walk += lex::par::secs(w0, lex::par::clk::now());
     return b;
 }
 

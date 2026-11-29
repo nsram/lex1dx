@@ -62,25 +62,18 @@ inline Groups group_ref(const std::vector<double>& sorted, int sig) {
     return g;
 }
 
-// Linear pass over a sorted array. For each group we compute the 5-sig key
-// once, then consume the run of neighbours that share it:
-//   * identical values (no key work),
-//   * conservative interior of the same decimal decade: compare x against a
-//     slightly shrunk upper bound of the nearbyint slot (no log10/pow),
-//   * decade edges, zeros, and sign changes: fall back to sig_key.
-// No hash table and no per-element key array. Groups match group_ref.
-inline Groups group_fast(const std::vector<double>& sorted, int sig) {
-    Groups g;
+// Runs the group_fast loop from group start `i` until the group start reaches or passes `stop`
+// (stop <= n). Appends one entry per group to g (g.start without the final sentinel) and returns
+// the end of the last group, which equals `stop` when `stop` is a group boundary of the serial
+// scan. A group is never cut at `stop`: its scan always runs on to its own end. With kSums = false
+// the long double sum / sumsq entries are not stored (cluster() never reads them); mean and w are
+// computed from the same left-to-right long double sum, so they are unchanged.
+template <bool kSums>
+inline std::size_t group_fast_run(const std::vector<double>& sorted, int sig, std::size_t i,
+                                  std::size_t stop, Groups& g) {
     const std::size_t n = sorted.size();
-    g.start.reserve(n / 8 + 2);
-    g.mean.reserve(n / 8 + 2);
-    g.w.reserve(n / 8 + 2);
-    g.sum.reserve(n / 8 + 2);
-    g.sumsq.reserve(n / 8 + 2);
-
     const double ninf = -__builtin_inf();
-    std::size_t i = 0;
-    while (i < n) {
+    while (i < stop) {
         const double xi = sorted[i];
         const double kk = sig_key(xi, sig);
         const bool zero = (xi == 0.0);
@@ -117,16 +110,37 @@ inline Groups group_fast(const std::vector<double>& sorted, int sig) {
         while (j < n && same_as(sorted[j])) {
             const long double x = sorted[j];
             s += x;
-            qq += x * x;
+            if (kSums) qq += x * x;
             ++j;
         }
         g.start.push_back(static_cast<int>(i));
-        g.sum.push_back(s);
-        g.sumsq.push_back(qq);
+        if (kSums) {
+            g.sum.push_back(s);
+            g.sumsq.push_back(qq);
+        }
         g.mean.push_back(static_cast<double>(s / (j - i)));
         g.w.push_back(static_cast<double>(j - i));
         i = j;
     }
+    return i;
+}
+
+// Linear pass over a sorted array. For each group we compute the 5-sig key
+// once, then consume the run of neighbours that share it:
+//   * identical values (no key work),
+//   * conservative interior of the same decimal decade: compare x against a
+//     slightly shrunk upper bound of the nearbyint slot (no log10/pow),
+//   * decade edges, zeros, and sign changes: fall back to sig_key.
+// No hash table and no per-element key array. Groups match group_ref.
+inline Groups group_fast(const std::vector<double>& sorted, int sig) {
+    Groups g;
+    const std::size_t n = sorted.size();
+    g.start.reserve(n / 8 + 2);
+    g.mean.reserve(n / 8 + 2);
+    g.w.reserve(n / 8 + 2);
+    g.sum.reserve(n / 8 + 2);
+    g.sumsq.reserve(n / 8 + 2);
+    group_fast_run<true>(sorted, sig, 0, n, g);
     g.start.push_back(static_cast<int>(n));
     return g;
 }

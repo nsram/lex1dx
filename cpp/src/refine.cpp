@@ -26,6 +26,7 @@
 // guard, a pass also stops when a sweep ends on a partition already seen in that pass. Without a
 // cycle the guard never fires, so it changes no result.
 #include "detail.hpp"
+#include "par.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -228,21 +229,38 @@ RefineStats refine(const Atoms& a, std::vector<int>& b, double tolerance,
     if (k < 2) return stats;
     Refiner r{a, b, tolerance};
     const int top = k == 2 ? 1 : k - 2;
+    lex::par::Prof* pf = lex::par::prof();
+    const bool active = lex::par::cfg().refine_active;
     auto run = [&](bool tie) { // sweeps until none applies; true if any move was applied
+        const auto q0 = lex::par::clk::now();
+        double seen_t = 0;
         bool any = false;
+        std::vector<char> dirty(active ? top + 2 : 0, 1); // all windows unproven at the start of a run
         std::set<std::vector<int>> seen; // partitions at the end of each sweep (cycle guard)
         for (bool improved = true; improved;) {
             if (!tie) ++stats.sweeps;
+            if (pf) { if (tie) ++pf->r_tie_sweeps; else ++pf->r_gain_sweeps; pf->r_windows += top; }
             improved = false;
             for (int x = top; x >= 1; --x) {
+                if (active && !dirty[x]) continue;
                 if (r.window(x, tie)) {
+                    if (active) { // window y reads b[y-1..y+2]; a move at x rewrites b[x], b[x+1]
+                        for (int y = std::max(1, x - 2); y <= std::min(top, x + 2); ++y) dirty[y] = 1;
+                    }
                     improved = any = true;
                     ++stats.moves;
+                    if (pf) ++pf->r_moves;
                     if (on_move) on_move(b);
-                }
+                } else if (active) dirty[x] = 0;
             }
-            if (improved && !seen.insert(b).second) break; // cycle: only with extreme weight ratios
+            if (improved) {
+                const auto s0 = lex::par::clk::now();
+                const bool fresh = seen.insert(b).second;
+                seen_t += lex::par::secs(s0, lex::par::clk::now());
+                if (!fresh) break; // cycle: only with extreme weight ratios
+            }
         }
+        if (pf) { (tie ? pf->r_tie : pf->r_gain) += lex::par::secs(q0, lex::par::clk::now()); pf->r_seen += seen_t; ++pf->r_runs; }
         return any;
     };
     run(false);

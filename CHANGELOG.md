@@ -2,6 +2,19 @@
 
 Dates are the GitHub tag dates, in America/New_York.
 
+## 0.2.0 — unreleased
+
+Multithreaded release. Every output field (bounds, centers, upper boundaries, SSE and counters) is the same bit pattern at every thread count, and on all tested inputs it equals the 0.1.5 serial result. All 0.1.5 fixes are included.
+
+- New internal parallel layer (`cpp/src/par.hpp`): a thread pool, thread-local profiling hooks, and switches read from the environment (`LEX1DX_PAR_THREADS`, `LEX1DX_PAR_SORT`, `LEX1DX_PAR_COLLAPSE`, `LEX1DX_PAR_MISC`, `LEX1DX_PAR_AUTO` and related). With none set, the library runs serially as in 0.1.5.
+- Parallel phases: sort (Boost.Sort when available), prelude, Atoms build, Sig5 grouping, Tuned Collapse (costs, exact radix-select threshold, chunked merge pass) and the bin summaries. Each bin's mean and SSE are computed by one thread with the 0.1.5 bin-local arithmetic and combined in bin order. The exact DP, Refine and the heap finish of Collapse stay serial.
+- Sig5 grouping splits the sorted array at positions found by search and verifies every chunk start against the serial scan; if any check fails the call falls back to the serial scan.
+- Refine skips bins whose neighbors cannot have changed (exact active-set skipping); the move trace is identical to the full sweep.
+- Worker threads adopt the calling thread's floating-point environment at the start of each parallel region.
+- The pool constructor releases its workers if starting a worker fails, and profiling state is thread-local, so concurrent `cluster()` calls do not mix counters.
+- `cluster()` throws `std::overflow_error` when the range of the data (or, for weighted input, the total weight times the largest magnitude or squared range) is too large for binary64 sums, instead of returning infinite or NaN sums. The check is skipped when all values are equal or `k == 1`.
+- New tests: `test_pool_ex`, `test_prof_isolation`, `test_weighted_guard`, `test_pool_ctor_fail` (Linux only) run under ctest; the long serial-versus-parallel programs in `cpp/stress` are built with `-DLEX1DX_BUILD_STRESS=ON`, and `cpp/stress/run_sanitizers.sh` runs the tests under ASan+UBSan or TSan.
+
 ## 0.1.5 — 2026-11-28
 
 Serial bug-fix release. No parallel code.

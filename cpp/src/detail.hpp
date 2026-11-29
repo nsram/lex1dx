@@ -13,6 +13,7 @@ namespace lex::detail {
 struct Atoms {
     std::vector<double> sorted;
     double center = 0;
+    double mean_naive = 0; ///< unweighted ctor: left-to-right sum of sorted / n (the centring constant of the prefix sums)
     std::vector<int> atom_id, start;
     std::vector<double> value;
     std::vector<double> prefix_hi, prefix_lo;
