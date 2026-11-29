@@ -128,106 +128,127 @@ inline void part(std::size_t n, int nt, int t, std::size_t& lo, std::size_t& hi)
 
 // Persistent worker pool: run(nt, f) executes f(t) for t = 0..nt-1 (nt <= size()), f(0) on the
 // caller. Avoids paying thread start-up in every parallel region of a Collapse round.
+// The workers share the pool state through a shared_ptr, so a worker that outlives its Pool
+// (see detach_workers) still touches only live memory.
 class Pool {
 public:
-    explicit Pool(int n) : n_(n < 1 ? 1 : n) {
+    explicit Pool(int n) : n_(n < 1 ? 1 : n), s_(std::make_shared<State>()) {
         try {
-            for (int t = 1; t < n_; ++t) workers_.emplace_back([this, t] { loop(t); });
+            for (int t = 1; t < n_; ++t) workers_.emplace_back([s = s_, t] { loop(*s, t); });
         } catch (...) {
-            { std::lock_guard<std::mutex> lk(m_); stop_ = true; }
-            cv_.notify_all();
+            stop();
             for (auto& w : workers_) w.join();
             throw;
         }
     }
     ~Pool() {
-        { std::lock_guard<std::mutex> lk(m_); stop_ = true; }
-        cv_.notify_all();
+        stop();
         for (auto& w : workers_) w.join();
     }
     Pool(const Pool&) = delete;
     Pool& operator=(const Pool&) = delete;
     int size() const { return n_; }
+    // Stops the workers without waiting for them. Used from the thread-local owner in
+    // shared_pool, because joining a thread from a thread_local destructor deadlocks on
+    // Windows: those destructors run under the loader lock, which an exiting thread also needs.
+    void detach_workers() {
+        stop();
+        for (auto& w : workers_) w.detach();
+        workers_.clear();
+    }
     template <class F>
     void run(int nt, F&& f) {
         if (nt > n_) nt = n_;
         if (nt <= 1) { f(0); return; }
+        State& s = *s_;
         {
-            std::lock_guard<std::mutex> lk(m_);
-            std::fegetenv(&env_);  // workers adopt the caller's rounding/underflow state for this job
-            job_ = [&f](int t) { f(t); };
-            ep_ = nullptr;
-            active_ = nt;
-            pending_ = nt - 1;
-            ++gen_;
+            std::lock_guard<std::mutex> lk(s.m);
+            std::fegetenv(&s.env);  // workers adopt the caller's rounding/underflow state for this job
+            s.job = [&f](int t) { f(t); };
+            s.ep = nullptr;
+            s.active = nt;
+            s.pending = nt - 1;
+            ++s.gen;
         }
-        cv_.notify_all();
+        s.cv.notify_all();
         try {
             f(0);
         } catch (...) {
-            std::lock_guard<std::mutex> lk(m_);
-            if (!ep_) ep_ = std::current_exception();
+            std::lock_guard<std::mutex> lk(s.m);
+            if (!s.ep) s.ep = std::current_exception();
         }
         std::exception_ptr e;
         {
-            std::unique_lock<std::mutex> lk(m_);
-            done_.wait(lk, [&] { return pending_ == 0; });
-            job_ = nullptr;
-            e = ep_;
-            ep_ = nullptr;
+            std::unique_lock<std::mutex> lk(s.m);
+            s.done.wait(lk, [&] { return s.pending == 0; });
+            s.job = nullptr;
+            e = s.ep;
+            s.ep = nullptr;
         }
         if (e) std::rethrow_exception(e);
     }
 private:
-    void loop(int t) {
+    struct State {
+        std::mutex m;
+        std::condition_variable cv, done;
+        std::function<void(int)> job;
+        std::exception_ptr ep;
+        std::uint64_t gen = 0;
+        std::fenv_t env{};
+        int active = 0, pending = 0;
+        bool stop = false;
+    };
+    void stop() {
+        { std::lock_guard<std::mutex> lk(s_->m); s_->stop = true; }
+        s_->cv.notify_all();
+    }
+    static void loop(State& s, int t) {
         std::uint64_t seen = 0;
         for (;;) {
             std::function<void(int)> job;
             bool mine;
             std::fenv_t env;
             {
-                std::unique_lock<std::mutex> lk(m_);
-                cv_.wait(lk, [&] { return stop_ || gen_ != seen; });
-                if (stop_) return;
-                seen = gen_;
-                job = job_;
-                mine = t < active_;
-                if (mine) env = env_;
+                std::unique_lock<std::mutex> lk(s.m);
+                s.cv.wait(lk, [&] { return s.stop || s.gen != seen; });
+                if (s.stop) return;
+                seen = s.gen;
+                job = s.job;
+                mine = t < s.active;
+                if (mine) env = s.env;
             }
             if (mine) {
                 std::fesetenv(&env);
                 try {
                     job(t);
                 } catch (...) {
-                    std::lock_guard<std::mutex> lk(m_);
-                    if (!ep_) ep_ = std::current_exception();
+                    std::lock_guard<std::mutex> lk(s.m);
+                    if (!s.ep) s.ep = std::current_exception();
                 }
-                std::lock_guard<std::mutex> lk(m_);
-                if (--pending_ == 0) done_.notify_one();
+                std::lock_guard<std::mutex> lk(s.m);
+                if (--s.pending == 0) s.done.notify_one();
             }
         }
     }
     int n_;
+    std::shared_ptr<State> s_;
     std::vector<std::thread> workers_;
-    std::mutex m_;
-    std::condition_variable cv_, done_;
-    std::function<void(int)> job_;
-    std::exception_ptr ep_;
-    std::uint64_t gen_ = 0;
-    std::fenv_t env_{};
-    int active_ = 0, pending_ = 0;
-    bool stop_ = false;
 };
 
 // One pool per calling thread, shared by all parallel phases of a cluster() call.
 // Grow-only: a later smaller request reuses the existing workers (Pool::run already
 // supports nt <= size()). Thread-local so concurrent cluster() calls from different
-// threads do not destroy each other's pool.
+// threads do not destroy each other's pool. At thread exit the owner detaches the
+// workers instead of joining them (see Pool::detach_workers); they exit on their own.
 inline Pool& shared_pool(int nt) {
     if (nt < 1) nt = 1;
-    thread_local std::unique_ptr<Pool> p;
-    if (!p || p->size() < nt) p.reset(new Pool(nt));
-    return *p;
+    struct Owner {
+        std::unique_ptr<Pool> p;
+        ~Owner() { if (p) p->detach_workers(); }
+    };
+    thread_local Owner o;
+    if (!o.p || o.p->size() < nt) o.p.reset(new Pool(nt));
+    return *o.p;
 }
 
 // Asks the kernel to fault in the pages of [p, p+bytes) for writing (Linux 5.14+); a no-op elsewhere.

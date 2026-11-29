@@ -71,6 +71,7 @@ if(LEX1DX_BUILD_TESTS)
     target_include_directories(test_${t} PRIVATE ${PROJECT_SOURCE_DIR}/cpp/src ${PROJECT_SOURCE_DIR}/cpp/include)
     lex_strict_fp(test_${t})
     add_test(NAME ${t} COMMAND test_${t})
+    set_tests_properties(${t} PROPERTIES TIMEOUT 120) # a hang fails fast instead of eating CI minutes
   endforeach()
   # exact.cpp is part of the library; quality/edge tests may also call lex::ckmeans_exact
   if(TARGET test_pool_ctor_fail)
