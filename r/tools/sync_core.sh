@@ -17,7 +17,7 @@ cp "$root"/third_party/kmeans1d/*.hpp src/
 # R CMD check warns on .hpp names directly in src/ ("unlikely file names for src
 # files"). Public C++ headers stay as .hpp. Only the copied src-root headers are
 # renamed, and includes in the copied tree are rewritten to match.
-for f in detail interval_sum siggroup tuned_collapse; do
+for f in detail interval_sum siggroup tuned_collapse par siggroup_par tuned_collapse_par; do
   if [ -f "src/${f}.hpp" ]; then
     mv "src/${f}.hpp" "src/${f}.h"
   fi
@@ -29,5 +29,8 @@ for file in src/*.cpp src/*.h src/*.hpp; do
       -e 's/"interval_sum.hpp"/"interval_sum.h"/g' \
       -e 's/"siggroup.hpp"/"siggroup.h"/g' \
       -e 's/"tuned_collapse.hpp"/"tuned_collapse.h"/g' \
+      -e 's/"par.hpp"/"par.h"/g' \
+      -e 's/"siggroup_par.hpp"/"siggroup_par.h"/g' \
+      -e 's/"tuned_collapse_par.hpp"/"tuned_collapse_par.h"/g' \
       "$file" > "$tmp" && mv "$tmp" "$file"
 done
