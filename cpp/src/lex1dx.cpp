@@ -178,6 +178,72 @@ std::vector<int> map_raw(const std::vector<int>& b, const std::vector<int>& elem
     return o;
 }
 
+// Mean and SSE of a bin from the raw observations, using the first value as
+// origin and scaling by the bin's range so sums stay finite (e.g. DBL_MAX).
+void bin_moments_unweighted(const std::vector<double>& sorted, int lo, int hi,
+                            double& mean, double& sse_add) {
+    const int n = hi - lo;
+    mean = 0;
+    sse_add = 0;
+    if (n <= 0) return;
+    const double origin = sorted[lo];
+    double scale = 0;
+    for (int e = lo; e < hi; ++e) {
+        const double ad = std::abs(sorted[e] - origin);
+        if (ad > scale) scale = ad;
+    }
+    if (!(scale > 0) || !std::isfinite(scale)) {
+        mean = origin;
+        return;
+    }
+    double s = 0, q = 0;
+    for (int e = lo; e < hi; ++e) {
+        const double t = (sorted[e] - origin) / scale;
+        s += t;
+        q += t * t;
+    }
+    mean = origin + scale * (s / n);
+    const double u = q - s * s / n;
+    sse_add = scale * scale * (u > 0 ? u : 0);
+}
+
+void bin_moments_weighted(const std::vector<double>& sorted, const std::vector<double>& w,
+                          int lo, int hi, double& mean, double& sse_add) {
+    mean = 0;
+    sse_add = 0;
+    if (hi <= lo) return;
+    const double origin = sorted[lo];
+    double wscale = 0, xscale = 0;
+    for (int e = lo; e < hi; ++e) {
+        if (w[e] > wscale) wscale = w[e];
+        const double ad = std::abs(sorted[e] - origin);
+        if (ad > xscale) xscale = ad;
+    }
+    if (!(wscale > 0) || !std::isfinite(wscale)) {
+        mean = origin;
+        return;
+    }
+    if (!(xscale > 0) || !std::isfinite(xscale)) {
+        mean = origin;
+        return;
+    }
+    double W = 0, S = 0, Q = 0;
+    for (int e = lo; e < hi; ++e) {
+        const double wt = w[e] / wscale;
+        const double t = (sorted[e] - origin) / xscale;
+        W += wt;
+        S += wt * t;
+        Q += wt * t * t;
+    }
+    if (!(W > 0)) {
+        mean = origin;
+        return;
+    }
+    mean = origin + xscale * (S / W);
+    const double u = Q - S * S / W;
+    sse_add = wscale * xscale * xscale * (u > 0 ? u : 0);
+}
+
 Result summarize_raw(const std::vector<double>& sorted, std::vector<int> b,
                      int D, int Dprime, int sig, lex::detail::RefineStats stats, bool presorted,
                      const std::string& solver_used) {
@@ -186,23 +252,14 @@ Result summarize_raw(const std::vector<double>& sorted, std::vector<int> b,
     r.sizes.resize(k);
     r.centers.resize(k);
     r.upper.resize(k);
-    // two-pass, centred, same form as lex1d
-    double center = 0;
-    const int n = static_cast<int>(sorted.size());
-    for (double x : sorted) center += x;
-    center /= n;
     double sse = 0;
     for (int i = 0; i < k; ++i) {
         const int lo = b[i], hi = b[i + 1];
-        double s = 0;
-        for (int e = lo; e < hi; ++e) s += sorted[e] - center;
-        const double m = s / (hi - lo);
-        for (int e = lo; e < hi; ++e) {
-            const double dv = sorted[e] - center - m;
-            sse += dv * dv;
-        }
+        double mean = 0, part = 0;
+        bin_moments_unweighted(sorted, lo, hi, mean, part);
+        sse += part;
         r.sizes[i] = hi - lo;
-        r.centers[i] = center + m;
+        r.centers[i] = mean;
         r.upper[i] = sorted[hi - 1];
     }
     r.bounds = std::move(b);
@@ -222,34 +279,18 @@ Result summarize_weighted(const std::vector<double>& sorted, const std::vector<d
                           lex::detail::RefineStats stats, bool presorted,
                           const std::string& solver_used) {
     const int k = static_cast<int>(b.size()) - 1;
-    const int n = static_cast<int>(sorted.size());
     Result r;
     r.sizes.resize(k);
     r.centers.resize(k);
     r.upper.resize(k);
-    double Wtot = 0, Stot = 0;
-    for (int e = 0; e < n; ++e) {
-        Wtot += w[e];
-        Stot += w[e] * sorted[e];
-    }
-    const double center = Stot / Wtot;
     double sse = 0;
     for (int i = 0; i < k; ++i) {
         const int lo = b[i], hi = b[i + 1];
-        double W = 0, S = 0;
-        for (int e = lo; e < hi; ++e) {
-            W += w[e];
-            S += w[e] * (sorted[e] - center);
-        }
-        const double m = W == 0 ? 0.0 : S / W;
-        if (W > 0) {
-            for (int e = lo; e < hi; ++e) {
-                const double dv = sorted[e] - center - m;
-                sse += w[e] * dv * dv;
-            }
-        }
+        double mean = 0, part = 0;
+        bin_moments_weighted(sorted, w, lo, hi, mean, part);
+        sse += part;
         r.sizes[i] = hi - lo;
-        r.centers[i] = center + m;
+        r.centers[i] = mean;
         r.upper[i] = sorted[hi - 1];
     }
     r.bounds = std::move(b);
@@ -357,13 +398,19 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
         solver_used = used_fallback ? "ckmeans" : "wilber";
     }
 
-    const auto stats = lex::detail::refine(a, b, options.tolerance);
+    // Full-precision Exact already solved the original problem on the atoms.
+    // Skip Refine so a verified DP optimum cannot be undone by a tie move.
+    lex::detail::RefineStats stats;
+    const bool preserve_exact = (options.mode == Mode::Exact && used_sig == 0);
+    if (!preserve_exact)
+        stats = lex::detail::refine(a, b, options.tolerance);
     if (map_groups) b = map_raw(b, elem_start, true);
     if (weighted) return summarize_weighted(sorted, wts, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
     return summarize_raw(sorted, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
 }
 
 int Result::assign(double x) const {
+    if (std::isnan(x)) fail("assign requires a finite value, got NaN");
     const auto it = std::lower_bound(upper.begin(), upper.end(), x);
     return it == upper.end() ? k() - 1 : static_cast<int>(it - upper.begin());
 }

@@ -17,7 +17,11 @@ inline double sig_key(double x, int s) {
     if (x == 0.0) return 0.0;
     const int e = static_cast<int>(std::floor(std::log10(std::fabs(x))));
     const double q = std::pow(10.0, static_cast<double>(e - s + 1));
-    return std::nearbyint(x / q) * q;
+    // Vanishing quantum (subnormals near Double.MIN_VALUE): group by exact equality.
+    if (!(q > 0.0) || !std::isfinite(q)) return x;
+    const double key = std::nearbyint(x / q) * q;
+    if (!std::isfinite(key)) return x;
+    return key;
 }
 
 struct Groups {
@@ -37,8 +41,10 @@ inline Groups group_ref(const std::vector<double>& sorted, int sig) {
     std::size_t i = 0;
     while (i < n) {
         const double kk = sig_key(sorted[i], sig);
-        std::size_t j = i;
-        long double s = 0, q = 0;
+        // Always consume the first observation so a NaN key cannot stall.
+        std::size_t j = i + 1;
+        const long double x0 = sorted[i];
+        long double s = x0, q = x0 * x0;
         while (j < n && sig_key(sorted[j], sig) == kk) {
             const long double x = sorted[j];
             s += x;
@@ -91,8 +97,11 @@ inline Groups group_fast(const std::vector<double>& sorted, int sig) {
             hi = (slot + 0.5) * qscale;
             for (int u = 0; u < 8; ++u) hi = std::nextafter(hi, ninf);
         }
+        const bool vanishing = !zero && (!(qscale > 0.0) || !std::isfinite(qscale));
         auto same_as = [&](double xj) -> bool {
             if (xj == xi) return true;
+            // Zero quantum: exact-equal grouping only (same policy as group_ref).
+            if (vanishing) return false;
             if (zero || xj == 0.0 || ((xj > 0) != (xi > 0))) return sig_key(xj, sig) == kk;
             const double ax = std::fabs(xj);
             if (ax >= mag_lo && ax <= mag_hi) {
@@ -101,8 +110,10 @@ inline Groups group_fast(const std::vector<double>& sorted, int sig) {
             }
             return sig_key(xj, sig) == kk;
         };
-        std::size_t j = i;
-        long double s = 0, qq = 0;
+        // Always consume the first observation.
+        std::size_t j = i + 1;
+        const long double x0 = xi;
+        long double s = x0, qq = x0 * x0;
         while (j < n && same_as(sorted[j])) {
             const long double x = sorted[j];
             s += x;

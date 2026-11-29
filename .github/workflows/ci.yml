@@ -51,6 +51,11 @@ jobs:
           java-version: "17"
       - uses: sbt/setup-sbt@v1
       - name: Build C++ agreement dump
+        # test_agree writes agree_cpp.txt, including the built-in 800-point
+        # cases and the 0.1.5 Collapse fixtures (heap-only and batch, M < D),
+        # equal-cost plateaus, weighted duplicates, Sig5 precision escalation,
+        # and a forced Wilber fallback. AgreeTest compares cuts and metadata
+        # exactly, and SSE/centers with a 1e-12 relative tolerance.
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release --target test_agree -j 4

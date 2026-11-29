@@ -2,6 +2,19 @@
 
 Dates are the GitHub tag dates, in America/New_York.
 
+## 0.1.5 — 2026-11-28
+
+Serial bug-fix release. No parallel code.
+
+- Refine no longer undoes a unique exact-DP optimum on mixed-scale inputs such as `[1, 10, 11, 1e9]` with `k=3` in full-precision Exact mode. Ambiguous tie moves are re-evaluated in bin-local coordinates, and Refine is skipped when Exact already solved on the raw atoms.
+- Reported bin means and SSE are computed from the raw observations with a bin-local origin and overflow-safe scaling. Cases such as `[1, 2, 1e18]`, `[DBL_MAX, DBL_MAX]`, and heavy weights no longer collapse to 0 or NaN.
+- Sig5 grouping at a vanishing decimal quantum (including `Double.MIN_VALUE`) always consumes the first observation and groups by exact equality. The C++ reference and fast groupers, and the Scala port, share that rule.
+- `assign(NaN)` is rejected in C++, Python, and Scala. Scala `defaultM` multiplies in `Long` and caps at `Int.MaxValue` when `32 * k` overflows; this is documented.
+- C++/Scala agreement tests now include heap-only and batch Collapse fixtures (`M < D`), equal-cost plateaus, weighted duplicates, Sig5 precision escalation, and a forced Wilber fallback. Cuts and metadata are compared separately from floating summaries.
+- The PyPI project page documents the release history (0.1.0–0.1.5) and links Changelog in `[project.urls]`. `CHANGELOG.md` is included in the sdist.
+
+Finding 4 (Sig5 `long double` vs `double` accumulation on near-ties) is unchanged.
+
 ## 0.1.4 — 2026-11-27
 
 DOI: https://doi.org/10.5281/zenodo.24607940

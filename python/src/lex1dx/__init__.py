@@ -25,7 +25,7 @@ from . import _core
 from . import datasets
 
 __all__ = ["Result", "cluster", "default_M", "datasets", "histogram", "bin_table"]
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 
 def default_M(k: int) -> int:
@@ -59,8 +59,14 @@ class Result:
         return int(self.sizes.shape[0])
 
     def assign(self, x) -> np.ndarray:
-        """Bin index for each value: the first bin whose upper value is >= x (last bin if none)."""
-        idx = np.searchsorted(self.upper, np.asarray(x, dtype=np.float64), side="left")
+        """Bin index for each value: the first bin whose upper value is >= x (last bin if none).
+
+        NaN is rejected (ValueError). +inf is assigned to the last bin, -inf to the first.
+        """
+        arr = np.asarray(x, dtype=np.float64)
+        if np.isnan(arr).any():
+            raise ValueError("assign requires a finite value, got NaN")
+        idx = np.searchsorted(self.upper, arr, side="left")
         return np.minimum(idx, self.k - 1)
 
 

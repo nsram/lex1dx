@@ -63,8 +63,11 @@ struct Refiner {
                 const double g = a.value[a.atom_id[p0]];
                 const double ww1 = Wp * W1 / (W1 - Wp);
                 const double ww2 = Wp * W2 / (W2 + Wp);
-                const double s1 = std::abs(g) + std::abs(m1);
-                const double s2 = std::abs(g) + std::abs(m2);
+                // Mag in coordinates local to the two bins, so a distant
+                // observation cannot inflate the tie allowance.
+                const double origin = m2;
+                const double s1 = std::abs(g - origin) + std::abs(m1 - origin);
+                const double s2 = std::abs(g - origin) + std::abs(m2 - origin);
                 mag += ww2 * s2 * s2 + ww1 * s1 * s1;
                 return ww2 * (g - m2) * (g - m2) - ww1 * (g - m1) * (g - m1);
             }
@@ -83,10 +86,59 @@ struct Refiner {
         const double m2 = right ? a.mean(lo, mid) : a.mean(mid, hi);
         const double w1 = k * n1 / (n1 - k);
         const double w2 = k * n2 / (n2 + k);
-        const double s1 = std::abs(g) + std::abs(m1);
-        const double s2 = std::abs(g) + std::abs(m2);
+        const double origin = m2;
+        const double s1 = std::abs(g - origin) + std::abs(m1 - origin);
+        const double s2 = std::abs(g - origin) + std::abs(m2 - origin);
         mag += w2 * s2 * s2 + w1 * s1 * s1;
         return w2 * (g - m2) * (g - m2) - w1 * (g - m1) * (g - m1);
+    }
+
+    /// Raw SSE of elements [lo, hi) about their mean, using a bin-local origin
+    /// and overflow-safe scaling. Used to re-check Refine tie moves.
+    double local_sse(int lo, int hi) const {
+        if (hi <= lo) return 0.0;
+        const double origin = a.sorted[lo];
+        if (a.weighted) {
+            double wscale = 0, xscale = 0;
+            for (int e = lo; e < hi; ++e) {
+                if (a.elem_weight[e] > wscale) wscale = a.elem_weight[e];
+                const double ad = std::abs(a.sorted[e] - origin);
+                if (ad > xscale) xscale = ad;
+            }
+            if (!(wscale > 0) || !(xscale > 0)) return 0.0;
+            double W = 0, S = 0, Q = 0;
+            for (int e = lo; e < hi; ++e) {
+                const double wt = a.elem_weight[e] / wscale;
+                const double t = (a.sorted[e] - origin) / xscale;
+                W += wt;
+                S += wt * t;
+                Q += wt * t * t;
+            }
+            if (!(W > 0)) return 0.0;
+            const double s = Q - S * S / W;
+            return wscale * xscale * xscale * (s > 0 ? s : 0);
+        }
+        double xscale = 0;
+        for (int e = lo; e < hi; ++e) {
+            const double ad = std::abs(a.sorted[e] - origin);
+            if (ad > xscale) xscale = ad;
+        }
+        if (!(xscale > 0)) return 0.0;
+        const int n = hi - lo;
+        double S = 0, Q = 0;
+        for (int e = lo; e < hi; ++e) {
+            const double t = (a.sorted[e] - origin) / xscale;
+            S += t;
+            Q += t * t;
+        }
+        const double s = Q - S * S / n;
+        return xscale * xscale * (s > 0 ? s : 0);
+    }
+
+    double local_window_sse(int al, int l, int r, int br, bool has_b) const {
+        double s = local_sse(al, l) + local_sse(l, r);
+        if (has_b) s += local_sse(r, br);
+        return s;
     }
 
     /// Gain mode: applies the best move around bin x if it lowers SSE by more than tolerance * mag.
@@ -142,6 +194,14 @@ struct Refiner {
             const bool larger = best >= 0 && (nr > best_r || (nr == best_r && nl > best_l));
             if (tie) {
                 if (!(nr > r || (nr == r && nl > l)) || !(std::abs(delta) <= tie_eps * mag)) continue;
+                // Re-evaluate the move in bin-local coordinates of the affected
+                // bins before accepting a tie. A huge global center must not
+                // admit a move that changes raw SSE by more than rounding.
+                const double before = local_window_sse(al, l, r, br, has_b);
+                const double after = local_window_sse(al, nl, nr, br, has_b);
+                const double loc = after - before;
+                const double loc_mag = std::abs(before) + std::abs(after);
+                if (!(std::abs(loc) <= tie_eps * loc_mag)) continue;
                 if (best < 0 || larger) { best = j; best_l = nl; best_r = nr; }
                 continue;
             }

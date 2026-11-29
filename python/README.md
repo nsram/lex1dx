@@ -219,6 +219,7 @@ Bin `i` holds sorted values from `bounds[i]` to `bounds[i+1]`.
 `r.assign(x)` returns the bin index for each value.
 
 It chooses the first bin whose upper value is at least `x`, or the last bin if none is.
+NaN is rejected. `+inf` is assigned to the last bin and `-inf` to the first.
 
 ## Order independence
 
@@ -333,10 +334,11 @@ Worked scripts are in [`examples/cluster_athletics.py`](https://github.com/nsram
 
 ## Release history
 
+- **0.1.5** (2026-11-28). Serial bug fixes: Refine no longer undoes a unique exact-DP optimum in full-precision Exact mode; reported means and SSE use a bin-local origin; Sig5 grouping at a vanishing quantum always advances; `assign(NaN)` is rejected. The sidebar Changelog link and this history section are included in the PyPI page.
 - **0.1.4** (2026-11-27). When the default Wilber solver's λ search fails (an empty interval, typically on collinear SSE*(k)), lex1dx falls back to the Fisher / Ckmeans DP instead of throwing, with a 2 GiB table cap. The result includes `solver_used`. The R `tolerance` check now matches the C++ core.
 - **0.1.3** (2026-11-26). Search keywords and k-means descriptions; no code changes.
 - **0.1.2** (2026-11-26). `histogram()` in Python no longer writes a file by default; R and Python now match.
 - **0.1.1** (2026-11-26). First release on PyPI. Adds `histogram()` and `bin_table()` in Python and R, and wheels for Python 3.10–3.13 on Linux (manylinux_2_28), macOS 10.15+ and Windows.
 - **0.1.0** (2026-11-25). First public release: C++ core with Python and R bindings, full-precision and precision-grouped (sig5) modes.
 
-The full changelog is at https://github.com/nsram/lex1dx/blob/main/CHANGELOG.md.
+The full changelog is at [CHANGELOG.md](https://github.com/nsram/lex1dx/blob/main/CHANGELOG.md).

@@ -33,6 +33,9 @@ struct Options {
 };
 
 /// Default Collapse target: M = max(4096, 32 * k).
+/// If 32 * k exceeds the maximum value of size_t, the product saturates at size_t's max.
+/// The Scala port of this helper returns Int and caps at Int.MaxValue (2147483647)
+/// when 32L * k exceeds that value.
 inline std::size_t default_M(int k) {
     if (k < 1) return 4096;
     const auto kk = static_cast<std::size_t>(k);
@@ -59,6 +62,8 @@ struct Result {
 
     int k() const { return static_cast<int>(sizes.size()); } ///< bins used: min(requested k, atoms)
     /// Bin index for x: the first bin whose upper value is >= x (the last bin if none).
+    /// Throws std::invalid_argument if x is NaN. Infinity is assigned to the last bin;
+    /// -Infinity to the first.
     int assign(double x) const;
 };
 

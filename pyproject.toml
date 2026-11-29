@@ -4,10 +4,10 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "lex1dx"
-version = "0.1.4"
+version = "0.1.5"
 description = "Fast 1-D k-means clustering and scalar quantization with a 0.01% relative-excess-SSE tolerance"
 keywords = ["kmeans", "k-means", "1d", "1-d", "one-dimensional", "univariate", "1d k-means", "1d clustering", "clustering", "scalar quantization", "binning", "histogram", "jenks", "natural breaks"]
-readme = "python/README.md"
+readme = {file = "python/README.md", content-type = "text/markdown"}
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE", "third_party/kmeans1d/LICENSE"]
@@ -24,6 +24,7 @@ Homepage = "https://github.com/nsram/lex1dx"
 Source = "https://github.com/nsram/lex1dx"
 Issues = "https://github.com/nsram/lex1dx/issues"
 Changelog = "https://github.com/nsram/lex1dx/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/nsram/lex1dx/blob/main/python/README.md"
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
@@ -40,6 +41,7 @@ sdist.include = [
   "/LICENSE",
   "/NOTICE",
   "/pyproject.toml",
+  "/CHANGELOG.md",
   "cpp/**",
   "third_party/kmeans1d/**",
   "python/CMakeLists.txt",

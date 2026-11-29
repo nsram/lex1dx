@@ -17,9 +17,19 @@ final case class Options(
 )
 
 object Options:
+  /** Default Collapse target: max(4096, 32 * k).
+    * The product is computed in Long. If 32L * k exceeds Int.MaxValue
+    * (2147483647), the result is Int.MaxValue. (The C++ helper uses size_t
+    * and can return 2147483648 for k = 67108864.)
+    */
   def defaultM(k: Int): Int =
     if k < 1 then 4096
-    else math.max(4096, 32 * k)
+    else
+      val thirtyTwoK = 32L * k.toLong
+      val capped =
+        if thirtyTwoK > Int.MaxValue.toLong then Int.MaxValue
+        else thirtyTwoK.toInt
+      math.max(4096, capped)
 
 final case class Result(
     bounds: IArray[Int],
@@ -36,7 +46,12 @@ final case class Result(
     solverUsed: String = "wilber" // "wilber" or "ckmeans"; mirrors the request if the DP is skipped
 ):
   def k: Int = counts.length
+  /** Bin index for x: the first bin whose upper value is >= x (the last bin if none).
+    * Throws IllegalArgumentException if x is NaN. Infinity is assigned to the
+    * last bin; -Infinity to the first.
+    */
   def assign(x: Double): Int =
+    if x.isNaN then throw new IllegalArgumentException("assign requires a finite value, got NaN")
     var (lo, hi) = (0, k - 1)
     while lo < hi do
       val mid = (lo + hi) >>> 1
@@ -143,14 +158,20 @@ object Lex:
     // Refine on the atoms actually used (grouped at the chosen sig, or raw
     // distinct-value atoms after fallback). Then map grouped bounds to raw
     // element indices. Tuned already Refines on raw atoms.
+    // Full-precision Exact already solved the original problem on the atoms.
+    // Skip Refine so a verified DP optimum cannot be undone by a tie move.
     val boundsWork = b0.clone()
-    val refine = Refine(atoms, boundsWork, options.tolerance)
-    refine.run()
+    val (refineSweeps, refineMoves) =
+      if options.mode == Mode.Exact && usedSig == 0 then (0, 0)
+      else
+        val refine = Refine(atoms, boundsWork, options.tolerance)
+        refine.run()
+        (refine.sweeps, refine.moves)
     val raw = if mapGroups then mapRaw(boundsWork, elemStart, true) else boundsWork
     if weighted then
-      summarizeWeighted(sorted, wts, raw, D, Dprime, usedSig, refine.sweeps, refine.moves, !didSort, solverUsed)
+      summarizeWeighted(sorted, wts, raw, D, Dprime, usedSig, refineSweeps, refineMoves, !didSort, solverUsed)
     else
-      summarize(sorted, raw, D, Dprime, usedSig, refine.sweeps, refine.moves, !didSort, solverUsed)
+      summarize(sorted, raw, D, Dprime, usedSig, refineSweeps, refineMoves, !didSort, solverUsed)
 
   /** Paper-faithful exact DP, used only as a quality reference in tests. */
   def exact(xs: Array[Double], k: Int): Result =
@@ -160,10 +181,8 @@ object Lex:
     var kk = k
     if kk > atoms.d then kk = atoms.d
     val b = Exact(atoms, kk)
-    val refine = Refine(atoms, b, 1e-11)
-    refine.run()
-    refine.sweeps = 0 // keep lex1d exact_largest_cuts convention? tests only need SSE
-    summarize(sorted, b, atoms.d, atoms.d, 0, 0, refine.moves, false, "ckmeans")
+    // Full-precision exact path: keep the DP cuts; do not let Refine undo them.
+    summarize(sorted, b, atoms.d, atoms.d, 0, 0, 0, false, "ckmeans")
 
   private def resolveSig(options: Options): Int =
     if options.sig == -1 then
@@ -346,6 +365,65 @@ object Lex:
     if !sigGrouped then b
     else Array.tabulate(b.length)(c => elemStart(b(c)))
 
+
+  /** Mean and SSE of a bin from raw values, with a bin-local origin and overflow-safe scaling. */
+  private def binMomentsUnweighted(sorted: Array[Double], lo: Int, hi: Int): (Double, Double) =
+    val n = hi - lo
+    if n <= 0 then (0.0, 0.0)
+    else
+      val origin = sorted(lo)
+      var scale = 0.0
+      var e = lo
+      while e < hi do
+        val ad = math.abs(sorted(e) - origin)
+        if ad > scale then scale = ad
+        e += 1
+      if !(scale > 0.0) || scale.isInfinite || scale.isNaN then (origin, 0.0)
+      else
+        var s = 0.0
+        var q = 0.0
+        e = lo
+        while e < hi do
+          val t = (sorted(e) - origin) / scale
+          s += t
+          q += t * t
+          e += 1
+        val mean = origin + scale * (s / n.toDouble)
+        val u = q - s * s / n.toDouble
+        (mean, scale * scale * (if u > 0 then u else 0.0))
+
+  private def binMomentsWeighted(sorted: Array[Double], w: Array[Double], lo: Int, hi: Int): (Double, Double) =
+    if hi <= lo then (0.0, 0.0)
+    else
+      val origin = sorted(lo)
+      var wscale = 0.0
+      var xscale = 0.0
+      var e = lo
+      while e < hi do
+        if w(e) > wscale then wscale = w(e)
+        val ad = math.abs(sorted(e) - origin)
+        if ad > xscale then xscale = ad
+        e += 1
+      if !(wscale > 0.0) || wscale.isInfinite || wscale.isNaN then (origin, 0.0)
+      else if !(xscale > 0.0) || xscale.isInfinite || xscale.isNaN then (origin, 0.0)
+      else
+        var W = 0.0
+        var S = 0.0
+        var Q = 0.0
+        e = lo
+        while e < hi do
+          val wt = w(e) / wscale
+          val t = (sorted(e) - origin) / xscale
+          W += wt
+          S += wt * t
+          Q += wt * t * t
+          e += 1
+        if !(W > 0.0) then (origin, 0.0)
+        else
+          val mean = origin + xscale * (S / W)
+          val u = Q - S * S / W
+          (mean, wscale * xscale * xscale * (if u > 0 then u else 0.0))
+
   private def summarize(
       sorted: Array[Double],
       b: Array[Int],
@@ -358,11 +436,6 @@ object Lex:
       solverUsed: String
   ): Result =
     val k = b.length - 1
-    val n = sorted.length
-    var center = 0.0
-    var i = 0
-    while i < n do { center += sorted(i); i += 1 }
-    center /= n
     val counts = new Array[Int](k)
     val means = new Array[Double](k)
     val upper = new Array[Double](k)
@@ -371,17 +444,10 @@ object Lex:
     while bin < k do
       val lo = b(bin)
       val hi = b(bin + 1)
-      var s = 0.0
-      var e = lo
-      while e < hi do { s += sorted(e) - center; e += 1 }
-      val m = s / (hi - lo).toDouble
-      e = lo
-      while e < hi do
-        val dv = sorted(e) - center - m
-        sse += dv * dv
-        e += 1
+      val (mean, part) = binMomentsUnweighted(sorted, lo, hi)
+      sse += part
       counts(bin) = hi - lo
-      means(bin) = center + m
+      means(bin) = mean
       upper(bin) = sorted(hi - 1)
       bin += 1
     Result(IArray.unsafeFromArray(b.clone()), IArray.unsafeFromArray(counts),
@@ -401,15 +467,6 @@ object Lex:
       solverUsed: String
   ): Result =
     val k = b.length - 1
-    val n = sorted.length
-    var Wtot = 0.0
-    var Stot = 0.0
-    var e0 = 0
-    while e0 < n do
-      Wtot += w(e0)
-      Stot += w(e0) * sorted(e0)
-      e0 += 1
-    val center = Stot / Wtot
     val counts = new Array[Int](k)
     val means = new Array[Double](k)
     val upper = new Array[Double](k)
@@ -418,22 +475,10 @@ object Lex:
     while bin < k do
       val lo = b(bin)
       val hi = b(bin + 1)
-      var W = 0.0
-      var S = 0.0
-      var e = lo
-      while e < hi do
-        W += w(e)
-        S += w(e) * (sorted(e) - center)
-        e += 1
-      val m = if W == 0 then 0.0 else S / W
-      if W > 0 then
-        e = lo
-        while e < hi do
-          val dv = sorted(e) - center - m
-          sse += w(e) * dv * dv
-          e += 1
+      val (mean, part) = binMomentsWeighted(sorted, w, lo, hi)
+      sse += part
       counts(bin) = hi - lo
-      means(bin) = center + m
+      means(bin) = mean
       upper(bin) = sorted(hi - 1)
       bin += 1
     Result(IArray.unsafeFromArray(b.clone()), IArray.unsafeFromArray(counts),
