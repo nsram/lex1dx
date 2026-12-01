@@ -55,7 +55,7 @@ jobs:
           CIBW_ARCHS: ${{ matrix.cibw_archs }}
           MACOSX_DEPLOYMENT_TARGET: "10.15"
           CIBW_MANYLINUX_X86_64_IMAGE: "manylinux_2_28"
-          CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-*"
+          CIBW_BUILD: "cp311-* cp312-* cp313-*"
           CIBW_SKIP: "*-win32 *-manylinux_i686 *-musllinux_*"
           CIBW_TEST_REQUIRES: "pytest"
           CIBW_TEST_COMMAND: "python -c \"import lex1dx; x=lex1dx.datasets.load('athletics20'); assert x.shape==(20,)\" && pytest {project}/python/tests -q"
