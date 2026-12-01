@@ -2,6 +2,18 @@
 
 Dates are the GitHub tag dates, in America/New_York.
 
+## 0.1.6 — Performance update
+
+This performance update is based on tag v0.1.5, commit `5ce6ecc`.
+
+- C++ and Scala compute each active bin's weight and mean once per batch Collapse pass and reuse them for adjacent merge costs. The finishing heap sizes its keys and entries to the number of active edges.
+- Batch Collapse uses exponent buckets to select the same 75th-percentile rank among finite, nonnegative costs. Other costs use the previous selection method. Scala also reuses primitive scratch arrays across passes.
+- C++ transfers ownership of the sorted values and weights to the atoms on ungrouped fits. Scala shares read-only atom boundaries and copies them only before refinement needs to write to them.
+- C++ and Scala use the first and last sorted values to scale final bin summaries. Both retain the existing summation order.
+- Significant-digit grouping does less work per value. C++ omits unused moment arrays on fits and computes the same inward bound with a binary64 shortcut. Scala reuses the decimal quantum within each decade and skips repeated key calculations for duplicate values.
+- Collapse targets, merge order, and precision settings use the 0.1.5 policy. In 12 Linux verification cases, both implementations matched all 1,075 interior cuts, with bit-for-bit agreement on bin centers and SSE.
+- Documentation and package metadata describe 0.01% relative excess SSE as an empirical target. The solver documentation notes the effect of floating-point cancellation on wide-range inputs and highly unequal weights.
+
 ## 0.1.5 — 2026-11-28
 
 Serial bug-fix release. No parallel code.

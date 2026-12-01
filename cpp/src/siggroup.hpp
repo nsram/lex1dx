@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <vector>
 
 namespace siggroup {
@@ -22,6 +24,30 @@ inline double sig_key(double x, int s) {
     const double key = std::nearbyint(x / q) * q;
     if (!std::isfinite(key)) return x;
     return key;
+}
+
+// Step inward by the same eight representable values as the conservative
+// nextafter loop. The integer shortcut applies only to normal binary64 values
+// far enough from the subnormal boundary that all eight steps are normal.
+inline double inward_upper(double hi) {
+    if constexpr (std::numeric_limits<double>::is_iec559 &&
+                  sizeof(double) == sizeof(std::uint64_t)) {
+        if (std::isnormal(hi) && hi >= 2 * std::numeric_limits<double>::min()) {
+            const double one = 1.0;
+            std::uint64_t one_bits = 0;
+            std::memcpy(&one_bits, &one, sizeof(one_bits));
+            if (one_bits == 0x3ff0000000000000ULL) {
+                std::uint64_t bits;
+                std::memcpy(&bits, &hi, sizeof(bits));
+                bits -= 8;
+                std::memcpy(&hi, &bits, sizeof(hi));
+                return hi;
+            }
+        }
+    }
+    const double ninf = -std::numeric_limits<double>::infinity();
+    for (int u = 0; u < 8; ++u) hi = std::nextafter(hi, ninf);
+    return hi;
 }
 
 struct Groups {
@@ -68,17 +94,20 @@ inline Groups group_ref(const std::vector<double>& sorted, int sig) {
 //   * conservative interior of the same decimal decade: compare x against a
 //     slightly shrunk upper bound of the nearbyint slot (no log10/pow),
 //   * decade edges, zeros, and sign changes: fall back to sig_key.
-// No hash table and no per-element key array. Groups match group_ref.
+// No hash table and no per-element key array. KeepMoments retains the
+// diagnostic arrays used to compare the fast and reference grouping paths.
+template<bool KeepMoments = true>
 inline Groups group_fast(const std::vector<double>& sorted, int sig) {
     Groups g;
     const std::size_t n = sorted.size();
     g.start.reserve(n / 8 + 2);
     g.mean.reserve(n / 8 + 2);
     g.w.reserve(n / 8 + 2);
-    g.sum.reserve(n / 8 + 2);
-    g.sumsq.reserve(n / 8 + 2);
+    if constexpr (KeepMoments) {
+        g.sum.reserve(n / 8 + 2);
+        g.sumsq.reserve(n / 8 + 2);
+    }
 
-    const double ninf = -__builtin_inf();
     std::size_t i = 0;
     while (i < n) {
         const double xi = sorted[i];
@@ -94,8 +123,7 @@ inline Groups group_fast(const std::vector<double>& sorted, int sig) {
             mag_lo = p_lo * 1.0000000001;
             mag_hi = p_hi * 0.9999999999;
             if (mag_lo >= mag_hi) { mag_lo = p_hi; mag_hi = p_lo; } // empty fast range
-            hi = (slot + 0.5) * qscale;
-            for (int u = 0; u < 8; ++u) hi = std::nextafter(hi, ninf);
+            if (xi > 0) hi = inward_upper((slot + 0.5) * qscale);
         }
         const bool vanishing = !zero && (!(qscale > 0.0) || !std::isfinite(qscale));
         auto same_as = [&](double xj) -> bool {
@@ -113,16 +141,19 @@ inline Groups group_fast(const std::vector<double>& sorted, int sig) {
         // Always consume the first observation.
         std::size_t j = i + 1;
         const long double x0 = xi;
-        long double s = x0, qq = x0 * x0;
+        long double s = x0, qq = 0;
+        if constexpr (KeepMoments) qq = x0 * x0;
         while (j < n && same_as(sorted[j])) {
             const long double x = sorted[j];
             s += x;
-            qq += x * x;
+            if constexpr (KeepMoments) qq += x * x;
             ++j;
         }
         g.start.push_back(static_cast<int>(i));
-        g.sum.push_back(s);
-        g.sumsq.push_back(qq);
+        if constexpr (KeepMoments) {
+            g.sum.push_back(s);
+            g.sumsq.push_back(qq);
+        }
         g.mean.push_back(static_cast<double>(s / (j - i)));
         g.w.push_back(static_cast<double>(j - i));
         i = j;

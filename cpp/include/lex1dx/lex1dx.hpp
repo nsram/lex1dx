@@ -1,4 +1,4 @@
-// lex1dx: fast 1-D k-means with a 0.01% relative-excess-SSE tolerance.
+// lex1dx: fast 1-D k-means with an empirical 0.01% relative excess SSE target for defaults.
 // Defaults differ from lex1d (the paper-faithful exact-quality reference).
 #pragma once
 

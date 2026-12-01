@@ -1,4 +1,7 @@
-"""lex1dx: fast 1-D k-means with a 0.01% relative-excess-SSE tolerance.
+"""Fast 1-D k-means clustering and scalar quantization.
+
+The default tuned pipeline has an empirical target of 0.01% relative excess
+SSE (REE). Measured REE can exceed this target even at default settings.
 
     import numpy as np, lex1dx
     r = lex1dx.cluster(x, 64)
@@ -25,7 +28,7 @@ from . import _core
 from . import datasets
 
 __all__ = ["Result", "cluster", "default_M", "datasets", "histogram", "bin_table"]
-__version__ = "0.1.5"
+__version__ = "0.1.6"
 
 
 def default_M(k: int) -> int:
@@ -102,11 +105,12 @@ def cluster(x, k: int, *, mode: str = "tuned", sig: Optional[int] = None,
     ``Result.sig`` is the sig actually used (0 if the fallback reached
     raw atoms). ``None`` follows ``mode``. ``M=None``
     uses ``default_M(k)``. ``solver`` is ``"wilber"`` (default) or
-    ``"ckmeans"``. Both solvers are exact and, when Wilber returns, give the
-    same optimum (up to floating-point ties). On some inputs Wilber's λ search
+    ``"ckmeans"``. Both dynamic programs are exact in exact arithmetic on their
+    supplied atoms. Wide value ranges or highly unequal weights can affect
+    the cuts and SSE in floating-point arithmetic. On some inputs Wilber's λ search
     can fail (an empty interval). The cause is collinear SSE*(k), e.g. regular
     grids or equally spaced values with equal counts, not ties. lex1dx then
-    uses the Fisher / ckmeans solver, which is also exact. If that fallback's
+    uses the Fisher / ckmeans solver. If that fallback's
     back-pointer table would exceed 2 GiB (possible in mode="exact" when D is
     large), lex1dx does not allocate the table and raises a ``RuntimeError``
     suggesting mode="tuned" or a smaller k. ``Result.solver_used`` is

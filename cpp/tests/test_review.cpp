@@ -241,6 +241,27 @@ int main() {
         CHECK((r3.bounds == std::vector<int>({0, 1, 2, 3})));
     });
 
+    test("significant-digit fast path preserves boundary steps and group summaries", [&] {
+        const double inf = std::numeric_limits<double>::infinity();
+        const double smallest_normal = std::numeric_limits<double>::min();
+        for (double hi : {denorm, smallest_normal, 2 * smallest_normal,
+                          std::nextafter(1.0, inf), 1.0, dmax, inf}) {
+            double expected = hi;
+            for (int i = 0; i < 8; ++i) expected = std::nextafter(expected, -inf);
+            CHECK(siggroup::inward_upper(hi) == expected);
+        }
+        const std::vector<double> xs{-1.00005, -1.0, -denorm, 0.0, denorm,
+            0.999995, 1.0, 1.0, std::nextafter(1.00005, 0.0), 1.00005,
+            std::nextafter(1.00005, inf), 10.0};
+        for (int sig : {1, 5, 9}) {
+            const auto full = siggroup::group_fast(xs, sig);
+            const auto lean = siggroup::group_fast<false>(xs, sig);
+            CHECK(lean.start == full.start);
+            CHECK(lean.mean == full.mean);
+            CHECK(lean.w == full.w);
+        }
+    });
+
     test("finding 5: assign(NaN) is rejected; finite queries are unchanged; default_M", [&] {
         const Result r = cluster(std::vector<double>{1, 2, 3, 4}, 2, exact_ck());
         CHECK(r.assign(1) == 0);

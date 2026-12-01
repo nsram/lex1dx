@@ -1,3 +1,8 @@
+# lex1dx 0.1.6
+
+- Faster batch Collapse and significant-digit grouping in the shared C++ core, with fewer allocations.
+- The documentation describes 0.01% relative excess SSE as an empirical target for the default pipeline.
+
 # lex1dx 0.1.5
 
 * Serial bug-fix release (same C++ core as the Python package). Refine no
