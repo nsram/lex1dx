@@ -186,6 +186,25 @@ class LexTest extends munit.FunSuite:
     assertEquals(r.k, 3)
     assertEquals(r.bounds.toList, List(0, 1, 2, 3))
 
+  test("cached significant-digit grouping follows the scalar key at decade and rounding boundaries"):
+    val min = java.lang.Double.MIN_VALUE
+    val half = 1.00005
+    val xs = Array(-10.0, -half, -1.0, -min, -0.0, 0.0, min, 0.999995,
+      1.0, 1.0, Math.nextDown(half), half, Math.nextUp(half), 10.0)
+    for digits <- List(1, 5, 9, 15) do
+      val keys = xs.map(SigGroup.sigKey(_, digits))
+      val starts = List(0) ++ xs.indices.drop(1).filter(i => keys(i) != keys(i - 1)) ++ List(xs.length)
+      val groups = SigGroup.group(xs, digits)
+      assertEquals(groups.start.toList, starts)
+      for i <- groups.w.indices do
+        var j = groups.start(i) + 1
+        var sum = xs(j - 1)
+        while j < groups.start(i + 1) do
+          sum += xs(j)
+          j += 1
+        assertEquals(groups.w(i), (j - groups.start(i)).toDouble)
+        assertEquals(groups.mean(i), sum / groups.w(i))
+
   test("finding 5: assign(NaN) is rejected; defaultM caps at Int.MaxValue"):
     val r = Lex.cluster(Array(1.0, 2, 3, 4), 2, Options(mode = Mode.Exact))
     assertEquals(r.assign(1), 0)

@@ -187,11 +187,7 @@ void bin_moments_unweighted(const std::vector<double>& sorted, int lo, int hi,
     sse_add = 0;
     if (n <= 0) return;
     const double origin = sorted[lo];
-    double scale = 0;
-    for (int e = lo; e < hi; ++e) {
-        const double ad = std::abs(sorted[e] - origin);
-        if (ad > scale) scale = ad;
-    }
+    const double scale = sorted[hi - 1] - origin;
     if (!(scale > 0) || !std::isfinite(scale)) {
         mean = origin;
         return;
@@ -213,11 +209,10 @@ void bin_moments_weighted(const std::vector<double>& sorted, const std::vector<d
     sse_add = 0;
     if (hi <= lo) return;
     const double origin = sorted[lo];
-    double wscale = 0, xscale = 0;
+    double wscale = 0;
+    const double xscale = sorted[hi - 1] - origin;
     for (int e = lo; e < hi; ++e) {
         if (w[e] > wscale) wscale = w[e];
-        const double ad = std::abs(sorted[e] - origin);
-        if (ad > xscale) xscale = ad;
     }
     if (!(wscale > 0) || !std::isfinite(wscale)) {
         mean = origin;
@@ -338,18 +333,18 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
         // Raise precision until there are at least k groups, or we reach raw atoms.
         // This is the v0.1.0 k-preserving fallback, starting from the requested sig.
         int sig = used_sig;
-        auto g = siggroup::group_fast(sorted, sig);
+        auto g = siggroup::group_fast<false>(sorted, sig);
         if (weighted) apply_user_weights(g, sorted, wts);
         while (static_cast<int>(g.w.size()) < k &&
                static_cast<int>(g.w.size()) < D &&
                sig < 15) {
             ++sig;
-            g = siggroup::group_fast(sorted, sig);
+            g = siggroup::group_fast<false>(sorted, sig);
             if (weighted) apply_user_weights(g, sorted, wts);
         }
         if (static_cast<int>(g.w.size()) < k && static_cast<int>(g.w.size()) < D) {
-            if (weighted) storage = std::make_unique<Atoms>(sorted, wts, 0.0);
-            else storage = std::make_unique<Atoms>(sorted, 0.0);
+            if (weighted) storage = std::make_unique<Atoms>(std::move(sorted), std::move(wts), 0.0);
+            else storage = std::make_unique<Atoms>(std::move(sorted), 0.0);
             used_sig = 0;
         } else {
             used_sig = sig;
@@ -359,9 +354,9 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
             map_groups = true;
         }
     } else if (weighted) {
-        storage = std::make_unique<Atoms>(sorted, wts, 0.0);
+        storage = std::make_unique<Atoms>(std::move(sorted), std::move(wts), 0.0);
     } else {
-        storage = std::make_unique<Atoms>(sorted, 0.0);
+        storage = std::make_unique<Atoms>(std::move(sorted), 0.0);
     }
     Atoms& a = *storage;
     a.presorted = !did_sort;
@@ -405,8 +400,14 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
     if (!preserve_exact)
         stats = lex::detail::refine(a, b, options.tolerance);
     if (map_groups) b = map_raw(b, elem_start, true);
-    if (weighted) return summarize_weighted(sorted, wts, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
-    return summarize_raw(sorted, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
+    // Ungrouped fits moved the raw buffers into Atoms. Grouped fits still own
+    // their raw buffers here because Atoms owns the group means and weights.
+    const auto& raw = map_groups ? sorted : a.sorted;
+    if (weighted) {
+        const auto& raw_weights = map_groups ? wts : a.elem_weight;
+        return summarize_weighted(raw, raw_weights, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
+    }
+    return summarize_raw(raw, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
 }
 
 int Result::assign(double x) const {

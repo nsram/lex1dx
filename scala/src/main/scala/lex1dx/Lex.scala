@@ -131,11 +131,11 @@ object Lex:
     if kk > atoms.d then kk = atoms.d
 
     val groups =
-      if options.mode == Mode.Exact then atoms.start.clone()
+      if options.mode == Mode.Exact then atoms.start
       else
         val Mreq = if options.coarseGroups == 0 then Options.defaultM(k) else options.coarseGroups
         val m = math.max(kk, math.min(Mreq, atoms.d))
-        if m >= atoms.d then atoms.start.clone()
+        if m >= atoms.d then atoms.start
         else Collapse(atoms, m)
 
     val requested = if options.solver == Solver.Ckmeans then "ckmeans" else "wilber"
@@ -160,9 +160,10 @@ object Lex:
     // element indices. Tuned already Refines on raw atoms.
     // Full-precision Exact already solved the original problem on the atoms.
     // Skip Refine so a verified DP optimum cannot be undone by a tie move.
-    val boundsWork = b0.clone()
+    val preserveExact = options.mode == Mode.Exact && usedSig == 0
+    val boundsWork = if !preserveExact && (b0 eq atoms.start) then b0.clone() else b0
     val (refineSweeps, refineMoves) =
-      if options.mode == Mode.Exact && usedSig == 0 then (0, 0)
+      if preserveExact then (0, 0)
       else
         val refine = Refine(atoms, boundsWork, options.tolerance)
         refine.run()
@@ -372,17 +373,12 @@ object Lex:
     if n <= 0 then (0.0, 0.0)
     else
       val origin = sorted(lo)
-      var scale = 0.0
-      var e = lo
-      while e < hi do
-        val ad = math.abs(sorted(e) - origin)
-        if ad > scale then scale = ad
-        e += 1
+      val scale = sorted(hi - 1) - origin
       if !(scale > 0.0) || scale.isInfinite || scale.isNaN then (origin, 0.0)
       else
         var s = 0.0
         var q = 0.0
-        e = lo
+        var e = lo
         while e < hi do
           val t = (sorted(e) - origin) / scale
           s += t
@@ -397,12 +393,10 @@ object Lex:
     else
       val origin = sorted(lo)
       var wscale = 0.0
-      var xscale = 0.0
+      val xscale = sorted(hi - 1) - origin
       var e = lo
       while e < hi do
         if w(e) > wscale then wscale = w(e)
-        val ad = math.abs(sorted(e) - origin)
-        if ad > xscale then xscale = ad
         e += 1
       if !(wscale > 0.0) || wscale.isInfinite || wscale.isNaN then (origin, 0.0)
       else if !(xscale > 0.0) || xscale.isInfinite || xscale.isNaN then (origin, 0.0)
@@ -450,7 +444,7 @@ object Lex:
       means(bin) = mean
       upper(bin) = sorted(hi - 1)
       bin += 1
-    Result(IArray.unsafeFromArray(b.clone()), IArray.unsafeFromArray(counts),
+    Result(IArray.unsafeFromArray(b), IArray.unsafeFromArray(counts),
       IArray.unsafeFromArray(means), IArray.unsafeFromArray(upper),
       sse, D, Dprime, sig, sweeps, moves, presorted, solverUsed)
 
@@ -481,7 +475,7 @@ object Lex:
       means(bin) = mean
       upper(bin) = sorted(hi - 1)
       bin += 1
-    Result(IArray.unsafeFromArray(b.clone()), IArray.unsafeFromArray(counts),
+    Result(IArray.unsafeFromArray(b), IArray.unsafeFromArray(counts),
       IArray.unsafeFromArray(means), IArray.unsafeFromArray(upper),
       sse, D, Dprime, sig, sweeps, moves, presorted, solverUsed)
 end Lex

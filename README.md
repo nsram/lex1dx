@@ -1,6 +1,8 @@
 # lex1dx
 
-lex1dx is a fast 1-D k-means clustering library: it splits a set of numbers into k contiguous bins with least squared error. Uses include scalar quantization, binning and histogram design.
+lex1dx is a fast 1-D k-means clustering library for scalar quantization, binning and histogram design. It partitions sorted values into k contiguous bins with low within-bin squared error.
+
+The default tuned pipeline has an empirical target of 0.01% relative excess SSE (REE). Measured REE can exceed 0.01% even with the default settings.
 
 It has a C++17 core, Python and R bindings to that core, and a Scala port:
 
@@ -33,12 +35,12 @@ Collapse uses a 0.75-quantile batch rule and finishes with a heap once at most 1
 
 The Collapse target is `M = max(4096, 32k)`.
 
-The dynamic program on those M groups uses one of two exact solvers, chosen with `solver`:
+The dynamic program on those M groups uses one of two solvers, chosen with `solver`:
 
 - `"wilber"` (default) is a weighted wilber-interp DP, derived from Grønlund's kmeans1d (commit `585386d`) with a weighted interval-cost patch. It runs in roughly O(kN) time.
 - `"ckmeans"` is the original LEX Fisher DP with divide and conquer, roughly O(kN log N). It follows the conventions of Ckmeans.1d.dp but is independent code.
 
-Both are exact and, when Wilber returns, give the same partition up to floating-point ties. On some inputs Wilber's λ search can fail (an empty interval). The cause is collinear SSE*(k), e.g. regular grids or equally spaced values with equal counts, not ties. lex1dx then uses the Fisher / ckmeans solver, which is also exact. If that fallback's back-pointer table would exceed 2 GiB (possible in mode="exact" when D is large), lex1dx does not allocate the table and raises an error suggesting mode="tuned" or a smaller k. `Result.solver_used` is `"wilber"` or `"ckmeans"` and records which DP actually ran (when the DP is skipped, it mirrors the requested solver). Use the default. Use `"ckmeans"` as a cross-check, or when you want the classic Fisher DP. A CI test checks that both give the same partition on athletics20 at k = 5.
+Both dynamic programs are exact in exact arithmetic on the atoms supplied to them. In floating-point arithmetic, wide value ranges or highly unequal weights can affect the selected cuts and reported SSE. On some inputs Wilber's λ search can fail (an empty interval). The cause is collinear SSE*(k), e.g. regular grids or equally spaced values with equal counts, not ties. lex1dx then uses the Fisher / ckmeans solver. If that fallback's back-pointer table would exceed 2 GiB (possible in mode="exact" when D is large), lex1dx does not allocate the table and raises an error suggesting mode="tuned" or a smaller k. `Result.solver_used` is `"wilber"` or `"ckmeans"` and records which DP actually ran (when the DP is skipped, it mirrors the requested solver). Use the default. Use `"ckmeans"` as a cross-check, or when you want the classic Fisher DP. A CI test checks that both give the same partition on athletics20 at k = 5.
 
 Refine is unchanged in role: it locally improves the cuts.
 
@@ -122,7 +124,7 @@ From the `r/` directory, with a C++17 compiler. `configure` copies the C++ core 
 ```
 sh tools/sync_core.sh
 R CMD build .
-R CMD check --no-manual --no-vignettes lex1dx_0.1.5.tar.gz
+R CMD check --no-manual --no-vignettes lex1dx_0.1.6.tar.gz
 ```
 
 ```r
@@ -202,7 +204,7 @@ Software and data:
 - lex1dx v0.1.3: https://doi.org/10.5281/zenodo.24572680
 - lex1dx-paper v1.0.0 (scripts, data, figures and tables for the paper): https://doi.org/10.5281/zenodo.24544241
 
-lex1dx targets a 0.01% relative-excess-SSE (REE) tolerance, so its defaults and algorithms differ from the earlier exact-quality reference, [lex1d](https://github.com/nsram/lex1d).
+The earlier [lex1d](https://github.com/nsram/lex1d) package uses different defaults and algorithms to prioritize agreement with the exact reference.
 
 ## Attribution
 
