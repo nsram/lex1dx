@@ -389,22 +389,53 @@ void check_weighted_range(const double* xs, std::size_t n, double W) {
         throw std::overflow_error("lex1dx: input range times total weight too large for binary64 weighted sums");
 }
 
-// Same error as check_finite: the lowest index holding a non-finite value.
-void check_finite_par(const double* xs, std::size_t n) {
+// Min, max and max |x| of the input, filled by the fused parallel pass below.
+struct RangeStats { double lo = 0, hi = 0, amax = 0; };
+
+// check_range / check_weighted_range decisions from precomputed RangeStats (same tests as the
+// serial functions, which compute lo, hi and amax with the same min / max).
+void range_from_stats(const RangeStats& r, std::size_t n) {
+    const double span = r.hi - r.lo, dn = static_cast<double>(n);
+    if (span == 0) return;
+    if (!std::isfinite(span) || !std::isfinite(r.amax * dn) || !std::isfinite(span * span * dn))
+        throw std::overflow_error("lex1dx: input range too large for binary64 sums of squares");
+}
+void weighted_range_from_stats(const RangeStats& r, double W) {
+    const double span = r.hi - r.lo;
+    if (span == 0) return;
+    if (!std::isfinite(r.amax * W) || !std::isfinite(span * span * W))
+        throw std::overflow_error("lex1dx: input range times total weight too large for binary64 weighted sums");
+}
+
+// One pass for check_finite_par and the range statistics. Same error as check_finite (the lowest
+// index holding a non-finite value, reported before any range error). min / max / max|x| are exact,
+// so the combined values equal the serial loop's whatever the split.
+RangeStats check_finite_range_par(const double* xs, std::size_t n) {
     if (n == 0) fail("input is empty");
     const int nt = lex::par::threads_for(n);
     lex::par::Pool& pool = lex::par::shared_pool(lex::par::effective_threads());
     std::vector<std::size_t> first(static_cast<std::size_t>(nt), n);
+    std::vector<RangeStats> loc(static_cast<std::size_t>(nt));
     pool.run(nt, [&](int t) {
         std::size_t lo, hi;
         lex::par::part(n, nt, t, lo, hi);
-        for (std::size_t i = lo; i < hi; ++i)
-            if (!std::isfinite(xs[i])) { first[static_cast<std::size_t>(t)] = i; return; }
+        double mn = xs[lo], mx = xs[lo], am = 0;
+        for (std::size_t i = lo; i < hi; ++i) {
+            const double x = xs[i];
+            if (!std::isfinite(x)) { first[static_cast<std::size_t>(t)] = i; return; }
+            mn = std::min(mn, x); mx = std::max(mx, x); am = std::max(am, std::fabs(x));
+        }
+        loc[static_cast<std::size_t>(t)] = {mn, mx, am};
     });
     for (std::size_t f : first)
         if (f < n)
             fail("input value at index " + std::to_string(f) + " is " + show(xs[f]) +
                  "; only finite values are allowed");
+    RangeStats r = loc[0];
+    for (std::size_t t = 1; t < loc.size(); ++t) {
+        r.lo = std::min(r.lo, loc[t].lo); r.hi = std::max(r.hi, loc[t].hi); r.amax = std::max(r.amax, loc[t].amax);
+    }
+    return r;
 }
 
 std::vector<double> copy_par(const double* xs, std::size_t n) {
@@ -506,10 +537,11 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
     clk::time_point tp0 = clk::now(), tp1, tps0;
     lex::par::CallScope par_scope(n);
     const bool misc = lex::par::cfg().par_misc;
-    if (misc) check_finite_par(xs, n); else check_finite(xs, n);
+    RangeStats rstats;
+    if (misc) rstats = check_finite_range_par(xs, n); else check_finite(xs, n);
     // With k == 1 the partition is fixed and the summaries are computed bin-locally, so no overflowing
     // sum can reach the result; the range checks apply from k == 2 on.
-    if (k != 1) check_range(xs, n);
+    if (k != 1) { if (misc) range_from_stats(rstats, n); else check_range(xs, n); }
     if (pf) { tp1 = clk::now(); pf->p_finite += lex::par::secs(tp0, tp1); }
     if (k < 1) fail("k must be at least 1, got " + std::to_string(k));
     if (!(options.tolerance > 0 && options.tolerance < 1))
@@ -519,7 +551,7 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
     guarded::WeightStats wstats;
     if (weighted) {
         const double W = check_weights(weights, n, wstats);
-        if (k != 1) check_weighted_range(xs, n, W);
+        if (k != 1) { if (misc) weighted_range_from_stats(rstats, W); else check_weighted_range(xs, n, W); }
     }
     const bool weight_guard = guarded::weight_guard_fires(weighted, wstats);
 
