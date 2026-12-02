@@ -1,4 +1,7 @@
-"""lex1dx: fast 1-D k-means with a 0.01% relative-excess-SSE tolerance.
+"""Fast 1-D k-means clustering and scalar quantization.
+
+The default tuned pipeline has an empirical target of 0.01% relative excess
+SSE (REE). Measured REE can exceed this target even at default settings.
 
     import numpy as np, lex1dx
     r = lex1dx.cluster(x, 64)
@@ -52,6 +55,10 @@ class Result:
     presorted: bool      # the input was already sorted, so the sort was skipped
     solver_used: str     # "wilber" or "ckmeans": the DP that ran, or the requested
                          # solver if the DP was skipped
+    guarded: bool = False  # a numerical guard fired (extreme endpoint gap, or a zero weight /
+                           # positive weights spanning >= 1e6); see README "Numerical edge cases"
+    candidate: int = 0     # 0 = the 0.1.6 path's result; 1 = guarded local-origin DP;
+                           # 2 = Collapse to k then Refine (only when the value guard fired)
 
     @property
     def k(self) -> int:
@@ -102,11 +109,12 @@ def cluster(x, k: int, *, mode: str = "tuned", sig: Optional[int] = None,
     ``Result.sig`` is the sig actually used (0 if the fallback reached
     raw atoms). ``None`` follows ``mode``. ``M=None``
     uses ``default_M(k)``. ``solver`` is ``"wilber"`` (default) or
-    ``"ckmeans"``. Both solvers are exact and, when Wilber returns, give the
-    same optimum (up to floating-point ties). On some inputs Wilber's λ search
+    ``"ckmeans"``. Both dynamic programs are exact in exact arithmetic on their
+    supplied atoms. Wide value ranges or highly unequal weights can affect
+    the cuts and SSE in floating-point arithmetic. On some inputs Wilber's λ search
     can fail (an empty interval). The cause is collinear SSE*(k), e.g. regular
     grids or equally spaced values with equal counts, not ties. lex1dx then
-    uses the Fisher / ckmeans solver, which is also exact. If that fallback's
+    uses the Fisher / ckmeans solver. If that fallback's
     back-pointer table would exceed 2 GiB (possible in mode="exact" when D is
     large), lex1dx does not allocate the table and raises a ``RuntimeError``
     suggesting mode="tuned" or a smaller k. ``Result.solver_used`` is
@@ -117,6 +125,15 @@ def cluster(x, k: int, *, mode: str = "tuned", sig: Optional[int] = None,
     ckmeans is the original LEX exact DP and serves as a
     cross-check. ``weights`` is an optional non-negative finite vector of
     the same length as ``x``.
+    ``Result.guarded`` is True when a numerical guard fired: an endpoint
+    group far from the rest (more than 2**26 times the span of the rest),
+    or weights with a zero or spanning a factor of 1e6 or more. Then the
+    reported SSE comes from stable two-pass moments if the weight guard
+    fired, and if the value guard fired at full precision, extra
+    candidates are tried after the usual fit. A candidate replaces the
+    incumbent (the usual fit, or an earlier candidate that already won)
+    only if its SSE is lower by more than a relative 1e-12.
+    ``Result.candidate`` says which result was returned (0 = usual fit).
     """
     if mode not in ("tuned", "sig5", "exact"):
         raise ValueError("mode must be 'tuned', 'sig5', or 'exact'")

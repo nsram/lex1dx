@@ -1,4 +1,4 @@
-// lex1dx: fast 1-D k-means with a 0.01% relative-excess-SSE tolerance.
+// lex1dx: fast 1-D k-means with an empirical 0.01% relative excess SSE target for defaults.
 // Defaults differ from lex1d (the paper-faithful exact-quality reference).
 #pragma once
 
@@ -58,7 +58,15 @@ struct Result {
     int moves = 0;                ///< refinement moves applied
     bool presorted = false;       ///< the input was already in ascending order
     std::string solver_used;      ///< "wilber" or "ckmeans": the DP that ran, or the requested
-                                  ///< solver if the DP was skipped (k <= 1 or k >= number of groups)
+                                  ///< solver if the DP was skipped (k <= 1 or k >= number of groups).
+                                  ///< Always the 0.1.6 path's DP, even if a guarded candidate won.
+    bool guarded = false;         ///< a numerical guard fired (value guard: an endpoint group is
+                                  ///< more than 2^26 times the span of the rest away; weight guard:
+                                  ///< a zero weight, or positive weights spanning a factor >= 1e6).
+                                  ///< True does not mean the result differs from the 0.1.6 path.
+    int candidate = 0;            ///< which candidate was returned: 0 = the 0.1.6 path, 1 = the
+                                  ///< guarded local-origin DP, 2 = Collapse to k then Refine.
+                                  ///< Nonzero only if the value guard fired at full precision.
 
     int k() const { return static_cast<int>(sizes.size()); } ///< bins used: min(requested k, atoms)
     /// Bin index for x: the first bin whose upper value is >= x (the last bin if none).

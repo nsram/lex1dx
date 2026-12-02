@@ -2,7 +2,7 @@
 
 lex1dx is fast 1-D k-means clustering. It partitions a one-dimensional array into k contiguous bins of the sorted values, for scalar quantization, binning and histogram design.
 
-It targets a 0.01% relative-excess-SSE (REE) tolerance.
+The default tuned pipeline has an empirical target of 0.01% relative excess SSE (REE). Measured REE can exceed 0.01% even with the default settings.
 
 The C++17 core is also used by the [R](https://github.com/nsram/lex1dx/tree/main/r) binding.
 
@@ -188,9 +188,9 @@ It is the modified Grønlund kmeans1d wilber-interp DP.
 
 `solver="ckmeans"` is the Fisher / ckmeans exact DP.
 
-Both solvers are exact and, when Wilber returns, give the same optimum (up to floating-point ties).
+Both dynamic programs are exact in exact arithmetic on the atoms supplied to them. In floating-point arithmetic, wide value ranges or highly unequal weights can affect the selected cuts and reported SSE.
 
-On some inputs Wilber's λ search can fail (an empty interval). The cause is collinear SSE*(k), e.g. regular grids or equally spaced values with equal counts, not ties. lex1dx then uses the Fisher / ckmeans solver, which is also exact. If that fallback's back-pointer table would exceed 2 GiB (possible in mode="exact" when D is large), lex1dx does not allocate the table and raises a `RuntimeError` suggesting mode="tuned" or a smaller k. `Result.solver_used` is `"wilber"` or `"ckmeans"` and records which DP actually ran (when the DP is skipped, it mirrors the requested solver).
+On some inputs Wilber's λ search can fail (an empty interval). The cause is collinear SSE*(k), e.g. regular grids or equally spaced values with equal counts, not ties. lex1dx then uses the Fisher / ckmeans solver. If that fallback's back-pointer table would exceed 2 GiB (possible in mode="exact" when D is large), lex1dx does not allocate the table and raises a `RuntimeError` suggesting mode="tuned" or a smaller k. `Result.solver_used` is `"wilber"` or `"ckmeans"` and records which DP actually ran (when the DP is skipped, it mirrors the requested solver).
 
 Wilber is faster as k grows, because wilber-interp is O(k N) in style while ckmeans is a divide-and-conquer O(k N log N) DP.
 
@@ -326,7 +326,7 @@ for d in range(0, 10):
 | 8 | 9998 | 2000.58997032 | 0 |
 | 9 | 10000 | 2000.58997032 | 0 |
 
-`Dprime` is nondecreasing in `sig`.
+The table reports `Dprime` at each precision for this sample.
 
 `mode="sig5"` matches `sig=5` on this sample (`sig=5`, same SSE).
 
@@ -334,6 +334,8 @@ Worked scripts are in [`examples/cluster_athletics.py`](https://github.com/nsram
 
 ## Release history
 
+- **0.1.7.** Guarded numerical edge cases. A value guard (an extreme endpoint gap) and a weight guard (a zero weight, or positive weights spanning 1e6 or more) are checked on every fit; when neither fires, the 0.1.6 path runs unchanged. `Result.guarded` and `Result.candidate` report what happened. See "Numerical edge cases" in the repository README.
+- **0.1.6.** Faster batch Collapse and significant-digit grouping, with fewer allocations. The documentation describes 0.01% REE as an empirical target for the default pipeline.
 - **0.1.5** (2026-11-28). Serial bug fixes: Refine no longer undoes a unique exact-DP optimum in full-precision Exact mode; reported means and SSE use a bin-local origin; Sig5 grouping at a vanishing quantum always advances; `assign(NaN)` is rejected. The sidebar Changelog link and this history section are included in the PyPI page.
 - **0.1.4** (2026-11-27). When the default Wilber solver's λ search fails (an empty interval, typically on collinear SSE*(k)), lex1dx falls back to the Fisher / Ckmeans DP instead of throwing, with a 2 GiB table cap. The result includes `solver_used`. The R `tolerance` check now matches the C++ core.
 - **0.1.3** (2026-11-26). Search keywords and k-means descriptions; no code changes.

@@ -92,7 +92,7 @@ struct CallScope {
 
 // Timings (seconds) of the phases of one cluster() call. Filled only if prof() != nullptr.
 struct Prof {
-    double prelude = 0, sort = 0, atoms = 0, collapse = 0, dp = 0, refine = 0, summarize = 0;
+    double prelude = 0, sort = 0, atoms = 0, collapse = 0, dp = 0, refine = 0, candidates = 0, summarize = 0;
     // collapse sub-steps
     double c_cost = 0;      // ids + adjacent merge costs (stock: linked-list walk + cost)
     double c_thresh = 0;    // threshold selection (stock: copy + nth_element)

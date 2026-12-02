@@ -61,7 +61,7 @@ endif()
 
 if(LEX1DX_BUILD_TESTS)
   enable_testing()
-  set(LEX1DX_TESTS edge quality agree review pool_ex prof_isolation weighted_guard)
+  set(LEX1DX_TESTS edge quality agree review pool_ex prof_isolation weighted_guard guarded)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND LEX1DX_TESTS pool_ctor_fail) # interposes pthread_create via dlsym(RTLD_NEXT): Linux only
   endif()

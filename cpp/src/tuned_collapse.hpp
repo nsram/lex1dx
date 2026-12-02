@@ -4,6 +4,10 @@
 #include "detail.hpp"
 #include "par.hpp"
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -28,7 +32,7 @@ struct CollapseStats {
 // Directional binary min-heap used only for the one-at-a-time finish of tuned batch.
 class MinHeapDir {
 public:
-    explicit MinHeapDir(int capacity) : key_(capacity), heap_(capacity), pos_(capacity, -1) {}
+    MinHeapDir(int capacity, int id_capacity) : key_(capacity), heap_(capacity), pos_(id_capacity, -1) {}
     void append(int id, double k) { put(id, k, size_++); }
     void heapify() { for (int i = size_ / 2 - 1; i >= 0; --i) down(i); }
     int pop() {
@@ -76,21 +80,27 @@ private:
     }
 };
 
-// Tuned batch: 75th-percentile threshold, no extra need-th nth_element, reused
-// pass buffers, and a real heap finish once (bins-target) <= 16384.
+// Tuned batch: exact 75th-percentile threshold in each pass and a heap finish
+// once (bins-target) <= 16384.
 static std::vector<int> tuned_collapse(const lex::detail::Atoms& a, int target, CollapseStats* stats = nullptr) {
     const int d = a.d;
     std::vector<int> prev(d), next(d), ids;
     std::vector<double> costs, tmp;
     ids.reserve(static_cast<std::size_t>(d));
     costs.reserve(static_cast<std::size_t>(d));
-    tmp.reserve(static_cast<std::size_t>(d));
     for (int j = 0; j < d; ++j) { prev[j] = j - 1; next[j] = j + 1; }
     auto cost = [&](int x) { return a.merge_cost(a.start[prev[x]], a.start[x], a.start[next[x]]); };
 
+    struct Bin { double weight; double mean; };
+    auto bin = [&](int lo, int hi) {
+        if (!a.weighted) return Bin{static_cast<double>(hi - lo), a.mean(lo, hi)};
+        const double w = a.wsum(lo, hi);
+        return Bin{w, w == 0 ? 0.0 : a.wS(lo, hi) / w};
+    };
+
     auto heap_finish = [&](int& bins) {
         const auto hf0 = lex::par::clk::now();
-        MinHeapDir heap(d);
+        MinHeapDir heap(bins - 1, d);
         for (int x = next[0]; x < d; x = next[x]) heap.append(x, cost(x));
         heap.heapify();
         int merged = 0;
@@ -109,6 +119,14 @@ static std::vector<int> tuned_collapse(const lex::detail::Atoms& a, int target, 
         if (auto* pf = lex::par::prof()) { pf->c_heap += lex::par::secs(hf0, lex::par::clk::now()); pf->merges += merged; }
     };
 
+    constexpr std::size_t buckets = 2048;
+    auto exponent_bucket = [](double z) {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &z, std::min(sizeof(bits), sizeof(z)));
+        return static_cast<std::size_t>(bits >> 52);
+    };
+    const bool can_bucket = std::numeric_limits<double>::is_iec559 &&
+        sizeof(double) == sizeof(std::uint64_t) && exponent_bucket(1.0) == 1023;
     int bins = d;
     const int cutover = 16384;
     const double q = 0.75;
@@ -118,17 +136,41 @@ static std::vector<int> tuned_collapse(const lex::detail::Atoms& a, int target, 
         const auto r0 = lex::par::clk::now();
         ids.clear();
         costs.clear();
+        std::array<std::size_t, buckets> counts{};
+        bool use_buckets = can_bucket;
+        Bin left = bin(a.start[0], a.start[next[0]]);
         for (int x = next[0]; x < d; x = next[x]) {
+            const Bin right = bin(a.start[x], a.start[next[x]]);
             ids.push_back(x);
-            costs.push_back(cost(x));
+            const double diff = left.mean - right.mean;
+            const double c = left.weight == 0 || right.weight == 0 ?
+                0.0 : left.weight * right.weight / (left.weight + right.weight) * diff * diff;
+            costs.push_back(c);
+            if (use_buckets) {
+                const auto b = exponent_bucket(c);
+                if (b < buckets - 1) ++counts[b];
+                else use_buckets = false;
+            }
+            left = right;
         }
         if (ids.empty()) break;
         const auto r1 = lex::par::clk::now();
-        tmp.assign(costs.begin(), costs.end());
-        const std::size_t qi = std::min(tmp.size() - 1,
-            static_cast<std::size_t>(q * static_cast<double>(tmp.size())));
-        std::nth_element(tmp.begin(), tmp.begin() + qi, tmp.end());
-        const double thr = tmp[qi];
+        const std::size_t qi = std::min(costs.size() - 1,
+            static_cast<std::size_t>(q * static_cast<double>(costs.size())));
+        std::size_t index = qi;
+        if (use_buckets) {
+            // The exponent orders disjoint ranges of nonnegative finite doubles.
+            // Select the original rank exactly within its range.
+            std::size_t b = 0;
+            while (counts[b] <= index) index -= counts[b++];
+            tmp.clear();
+            tmp.reserve(counts[b]);
+            for (double c : costs) if (exponent_bucket(c) == b) tmp.push_back(c);
+        } else {
+            tmp.assign(costs.begin(), costs.end());
+        }
+        std::nth_element(tmp.begin(), tmp.begin() + index, tmp.end());
+        const double thr = tmp[index];
         const auto r2 = lex::par::clk::now();
         int merged = 0;
         bool skip = false;

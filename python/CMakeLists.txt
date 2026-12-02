@@ -15,7 +15,7 @@ set(LEX1DX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LEX1DX_BUILD_CLI OFF CACHE BOOL "" FORCE)
 add_subdirectory("${LEX1DX_ROOT}" lex1dx_core EXCLUDE_FROM_ALL)
 
-find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(nanobind CONFIG REQUIRED)
 nanobind_add_module(_core NB_STATIC src/_core.cpp)
 target_link_libraries(_core PRIVATE lex1dx::lex1dx)

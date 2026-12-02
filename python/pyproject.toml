@@ -5,9 +5,9 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "lex1dx"
 version = "0.1.5"
-description = "Fast 1-D k-means with a 0.01% relative-excess-SSE tolerance"
+description = "Fast 1-D k-means with an empirical 0.01% relative excess SSE target for the default pipeline"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "N. Sriram" }]

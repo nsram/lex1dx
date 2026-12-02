@@ -1,6 +1,6 @@
 Package: lex1dx
 Type: Package
-Title: Fast 1-D k-Means with a 0.01% Relative Excess SSE Tolerance
+Title: Fast One-Dimensional k-Means and Scalar Quantization
 Version: 0.1.5
 Authors@R: c(
     person("N.", "Sriram",
@@ -15,10 +15,11 @@ Description: Fast one-dimensional k-means clustering, for scalar quantization,
     binning and histogram design. Partitions one-dimensional numeric data into
     k contiguous clusters with a low within-cluster sum of squares. The default tuned pipeline sorts
     the data, collapses to M = max(4096, 32k) groups, runs a weighted
-    wilber-interp dynamic program, and refines the cuts. Optional grouping
+    wilber-interp dynamic program, and refines the cuts. Its empirical 0.01%
+    relative excess sum-of-squares target can be exceeded. Optional grouping
     to 0 through 9 significant digits (mode 'sig5' is an alias for sig 5) is
     provided, with a k-preserving fallback when grouping would leave fewer
-    than k groups. An exact path, a choice of Fisher or wilber-interp solver,
+    than k groups. A mode that skips Collapse, a choice of Fisher or wilber-interp solver,
     and optional observation weights are also provided. The C++17 core is
     shared with the 'Python' package. A 'Scala' port of the same algorithm,
     with no C++ dependency, is in the same repository. Method details are

@@ -4,7 +4,8 @@
 \description{
 Partitions a numeric vector into \code{k} contiguous bins of the sorted
 values, using the lex1dx pipeline, optional significant-digit grouping,
-or an exact solve on the atoms.
+or a solve on the atoms without Collapse. The default tuned pipeline has an
+empirical 0.01\% relative excess SSE target, which can be exceeded.
 }
 \usage{
 cluster(x, k, mode = "tuned", sig = NULL, M = NULL, tolerance = 1e-11,
@@ -33,12 +34,13 @@ cluster(x, k, mode = "tuned", sig = NULL, M = NULL, tolerance = 1e-11,
     centers are then weighted; \code{sizes} remain element counts.}
   \item{solver}{\code{"wilber"} (the default, modified Grønlund
     wilber-interp DP) or \code{"ckmeans"} (Fisher / ckmeans exact DP).
-    Both solvers are exact and, when Wilber returns, give the same
-    optimum (up to floating-point ties). On some inputs Wilber's
+    Both dynamic programs are exact in exact arithmetic on the supplied
+    atoms. Wide value ranges or highly unequal weights can affect the
+    cuts and SSE in floating-point arithmetic. On some inputs Wilber's
     \eqn{\lambda}{lambda} search can fail (an empty interval). The cause
     is collinear SSE*(k), e.g. regular grids or equally spaced values
     with equal counts, not ties. lex1dx then uses the Fisher / ckmeans
-    solver, which is also exact. If that fallback's back-pointer table
+    solver. If that fallback's back-pointer table
     would exceed 2 GiB (possible in mode \code{"exact"} when D is large),
     lex1dx does not allocate the table and raises an error suggesting
     mode \code{"tuned"} or a smaller k. \code{solver_used} in the result
@@ -51,7 +53,16 @@ cluster(x, k, mode = "tuned", sig = NULL, M = NULL, tolerance = 1e-11,
 \value{
 A list with \code{bounds}, \code{sizes}, \code{centers}, \code{upper},
 \code{sse}, \code{D}, \code{Dprime}, \code{sig}, \code{sweeps},
-\code{moves}, \code{presorted}, and \code{solver_used}.
+\code{moves}, \code{presorted}, \code{solver_used}, \code{guarded}, and
+\code{candidate}. \code{guarded} is \code{TRUE} when a numerical guard
+fired: an endpoint group more than \eqn{2^{26}}{2^26} times the span of the
+rest away, or weights with a zero or spanning a factor of \eqn{10^6}{1e6} or
+more. \code{candidate} is 0 for the usual fit, 1 for the guarded
+local-origin DP, and 2 for Collapse to k then Refine. These candidates are
+tried only when the value guard fires at full precision; a guarded candidate
+replaces the incumbent (the usual fit, or an earlier candidate that already
+won) only if its SSE is lower by more than a relative
+\eqn{10^{-12}}{1e-12}.
 }
 \seealso{
   \code{\link{default_M}}, \code{\link{load_dataset}},

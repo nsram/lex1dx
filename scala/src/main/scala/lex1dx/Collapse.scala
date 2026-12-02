@@ -1,6 +1,6 @@
 package lex1dx
 
-import scala.collection.mutable.ArrayBuffer
+import java.util.Arrays
 
 /** Tuned batch Collapse: 0.75-quantile threshold per pass, heap finish once
   * (bins - target) <= 16384. Mirrors cpp/src/tuned_collapse.hpp.
@@ -8,6 +8,35 @@ import scala.collection.mutable.ArrayBuffer
 private[lex1dx] object Collapse:
   private val Cutover = 16384
   private val Q = 0.75
+  private val ExponentBuckets = 2048
+
+  private def exponentBucket(cost: Double): Int =
+    (java.lang.Double.doubleToRawLongBits(cost) >>> 52).toInt
+
+  /** Select a rank in the occupied prefix of a finite, nonnegative bucket. */
+  private def selectRank(costs: Array[Double], length: Int, rank: Int): Double =
+    var lo = 0
+    var hi = length - 1
+    var remaining = 2 * (32 - Integer.numberOfLeadingZeros(length))
+    while lo < hi && remaining > 0 do
+      val pivot = costs(lo + (hi - lo) / 2)
+      var left = lo
+      var right = hi
+      while left <= right do
+        while costs(left) < pivot do left += 1
+        while costs(right) > pivot do right -= 1
+        if left <= right then
+          val swap = costs(left)
+          costs(left) = costs(right)
+          costs(right) = swap
+          left += 1
+          right -= 1
+      if rank <= right then hi = right
+      else if rank >= left then lo = left
+      else return costs(rank)
+      remaining -= 1
+    if lo < hi then Arrays.sort(costs, lo, hi + 1)
+    costs(rank)
 
   def apply(a: Atoms, target: Int): Array[Int] =
     val d = a.d
@@ -15,11 +44,23 @@ private[lex1dx] object Collapse:
     val prev = Array.tabulate(d)(j => j - 1)
     val next = Array.tabulate(d)(j => j + 1)
     def cost(x: Int): Double = a.mergeCost(a.start(prev(x)), a.start(x), a.start(next(x)))
+    def weight(lo: Int, hi: Int): Double =
+      if a.weighted then a.wsum(lo, hi) else (hi - lo).toDouble
+    def mean(lo: Int, hi: Int, w: Double): Double =
+      if !a.weighted then a.mean(lo, hi)
+      else if w == 0 then 0.0
+      else a.wS(lo, hi) / w
+
+    val batchCapacity = if d - target > Cutover then d - 1 else 0
+    val ids = new Array[Int](batchCapacity)
+    val costs = new Array[Double](batchCapacity)
+    val counts = new Array[Int](if batchCapacity > 0 then ExponentBuckets else 0)
+    var selection = Array.emptyDoubleArray
 
     var bins = d
 
     def heapFinish(): Unit =
-      val heap = MinHeapDir(d)
+      val heap = MinHeapDir(bins - 1, d)
       var x = next(0)
       while x < d do
         heap.append(x, cost(x))
@@ -43,23 +84,61 @@ private[lex1dx] object Collapse:
         heapFinish()
         done = true
       else
-        val ids = ArrayBuffer.empty[Int]
-        val costs = ArrayBuffer.empty[Double]
+        Arrays.fill(counts, 0)
+        var useBuckets = true
+        var size = 0
         var x = next(0)
+        var leftWeight = weight(a.start(0), a.start(x))
+        var leftMean = mean(a.start(0), a.start(x), leftWeight)
         while x < d do
-          ids += x
-          costs += cost(x)
-          x = next(x)
-        if ids.isEmpty then done = true
+          val right = next(x)
+          val rightWeight = weight(a.start(x), a.start(right))
+          val rightMean = mean(a.start(x), a.start(right), rightWeight)
+          val diff = leftMean - rightMean
+          val c = if leftWeight == 0 || rightWeight == 0 then 0.0
+            else leftWeight * rightWeight / (leftWeight + rightWeight) * diff * diff
+          ids(size) = x
+          costs(size) = c
+          if useBuckets then
+            val bucket = exponentBucket(c)
+            if bucket < ExponentBuckets - 1 then counts(bucket) += 1
+            else useBuckets = false
+          size += 1
+          leftWeight = rightWeight
+          leftMean = rightMean
+          x = right
+        if size == 0 then done = true
         else
-          val tmp = costs.toArray
-          val qi = math.min(tmp.length - 1, (Q * tmp.length.toDouble).toInt)
-          java.util.Arrays.sort(tmp)
-          val thr = tmp(qi)
+          val rank = math.min(size - 1, (Q * size.toDouble).toInt)
+          val thr =
+            if useBuckets then
+              // Exponents order disjoint ranges of nonnegative finite doubles.
+              // Translate the original rank into its bucket before selecting.
+              var bucket = 0
+              var index = rank
+              while counts(bucket) <= index do
+                index -= counts(bucket)
+                bucket += 1
+              val count = counts(bucket)
+              if selection.length < count then selection = new Array[Double](count)
+              var written = 0
+              var i = 0
+              while i < size do
+                val c = costs(i)
+                if exponentBucket(c) == bucket then
+                  selection(written) = c
+                  written += 1
+                i += 1
+              selectRank(selection, count, index)
+            else
+              if selection.length < size then selection = new Array[Double](size)
+              System.arraycopy(costs, 0, selection, 0, size)
+              Arrays.sort(selection, 0, size)
+              selection(rank)
           var merged = 0
           var skip = false
           var i = 0
-          while i < ids.length && bins > target do
+          while i < size && bins > target do
             if skip then skip = false
             else
               val y = ids(i)
@@ -87,10 +166,10 @@ private[lex1dx] object Collapse:
     b
 
   /** Binary min-heap with decrease/increase key, same tie-break as the C++ MinHeapDir. */
-  private final class MinHeapDir(capacity: Int):
+  private final class MinHeapDir(capacity: Int, idCapacity: Int):
     private val key = new Array[Double](capacity)
     private val heap = new Array[Int](capacity)
-    private val pos = Array.fill(capacity)(-1)
+    private val pos = Array.fill(idCapacity)(-1)
     private var sz = 0
     def size: Int = sz
     def has(id: Int): Boolean = id >= 0 && id < pos.length && pos(id) >= 0

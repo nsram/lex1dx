@@ -2,7 +2,7 @@
 
 lex1dx is fast 1-D k-means clustering. It partitions a numeric vector into k contiguous bins of the sorted values, for scalar quantization, binning and histogram design.
 
-It targets a 0.01% relative-excess-SSE (REE) tolerance.
+The default tuned pipeline has an empirical target of 0.01% relative excess SSE (REE). Measured REE can exceed 0.01% even with the default settings.
 
 The C++17 core is also used by the [Python](https://github.com/nsram/lex1dx/tree/main/python) binding.
 
@@ -179,9 +179,9 @@ It is the modified kmeans1d wilber-interp DP.
 
 `solver = "ckmeans"` is the Fisher / ckmeans exact DP.
 
-Both solvers are exact and, when Wilber returns, give the same optimum (up to floating-point ties).
+Both dynamic programs are exact in exact arithmetic on the atoms supplied to them. In floating-point arithmetic, wide value ranges or highly unequal weights can affect the selected cuts and reported SSE.
 
-On some inputs Wilber's λ search can fail (an empty interval). The cause is collinear SSE*(k), e.g. regular grids or equally spaced values with equal counts, not ties. lex1dx then uses the Fisher / ckmeans solver, which is also exact. If that fallback's back-pointer table would exceed 2 GiB (possible in mode="exact" when D is large), lex1dx does not allocate the table and raises an error suggesting mode="tuned" or a smaller k. `solver_used` in the result is `"wilber"` or `"ckmeans"` and records which DP actually ran (when the DP is skipped, it mirrors the requested solver).
+On some inputs Wilber's λ search can fail (an empty interval). The cause is collinear SSE*(k), e.g. regular grids or equally spaced values with equal counts, not ties. lex1dx then uses the Fisher / ckmeans solver. If that fallback's back-pointer table would exceed 2 GiB (possible in mode="exact" when D is large), lex1dx does not allocate the table and raises an error suggesting mode="tuned" or a smaller k. `solver_used` in the result is `"wilber"` or `"ckmeans"` and records which DP actually ran (when the DP is skipped, it mirrors the requested solver).
 
 Wilber is faster as k grows, because wilber-interp is O(k N) in style while ckmeans is a divide-and-conquer O(k N log N) DP.
 
@@ -301,7 +301,7 @@ for (d in 0:9) {
 | 8 | 9999 | 1784.67877368 | 0 |
 | 9 | 10000 | 1784.67877368 | 0 |
 
-`Dprime` is nondecreasing in `sig`.
+The table reports `Dprime` at each precision for this sample.
 
 `mode = "sig5"` matches `sig = 5` on this sample (`sig = 5`, same SSE).
 

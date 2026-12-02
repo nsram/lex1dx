@@ -281,7 +281,7 @@ static std::vector<int> par_tuned_collapse(const lex::detail::Atoms& a, int targ
     const int end = static_cast<int>(m) + 1;
     if (run_heap) {
         auto cost = [&](int x) { return a.merge_cost(S[prv[x]], S[x], S[nxt[x]]); };
-        MinHeapDir heap(static_cast<int>(m) + 2);
+        MinHeapDir heap(static_cast<int>(m) + 2, static_cast<int>(m) + 2);
         for (int x = 1; x < end; ++x) heap.append(x, cost(x));
         heap.heapify();
         int merged = 0;
