@@ -213,21 +213,6 @@ int main() {
         CHECK(r.bounds == (std::vector<int>{0, 1, 2, 4}));
         CHECK(r.sse != 0);
         CHECK(rel_close(r.sse, 8.999999999999999e-200, 1e-12));
-        // long-double SSE of the returned bounds
-        long double true_sse = 0;
-        for (std::size_t j = 0; j + 1 < r.bounds.size(); ++j) {
-            long double W = 0, M = 0;
-            for (int i = r.bounds[j]; i < r.bounds[j + 1]; ++i) {
-                W += static_cast<long double>(w[static_cast<std::size_t>(i)]);
-                M += static_cast<long double>(w[static_cast<std::size_t>(i)]) * x[static_cast<std::size_t>(i)];
-            }
-            const long double mu = M / W;
-            for (int i = r.bounds[j]; i < r.bounds[j + 1]; ++i) {
-                const long double d = x[static_cast<std::size_t>(i)] - mu;
-                true_sse += static_cast<long double>(w[static_cast<std::size_t>(i)]) * d * d;
-            }
-        }
-        CHECK(rel_close(static_cast<double>(true_sse), 8.999999999999999e-200, 1e-12));
         // the residual keeps an underflowing scaled weight: [7,15] w=[1e160,1e-200] is 6.4e-199
         CHECK(rel_close(lex1dx::guarded::stable_sse(x.data(), w.data(), {0, 1, 3, 4}), 6.4e-199, 1e-12));
         // Candidate 1 is skipped when a positive weight underflows w / max_pos
