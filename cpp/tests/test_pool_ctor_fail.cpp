@@ -49,6 +49,11 @@ int main() {
     // Warm-up: TSan starts its own background thread lazily at the first user thread and keeps it for the life of
     // the process, so take the baselines only after one ordinary pool has come and gone.
     { lex::par::Pool warm(2); }
+    // Also run one failing construction before measuring: a sanitizer runtime can start a helper thread on the first
+    // failed thread creation or exception, which would otherwise be counted against the first case.
+    g_count = true; g_countdown = 1;
+    try { lex::par::Pool p(2); } catch (const std::system_error&) {}
+    g_count = false; g_countdown = 0;
     for (int n = 2; n <= 8; ++n) {
         for (int k = 1; k <= n - 1; ++k) {
             const int base = nthreads();
