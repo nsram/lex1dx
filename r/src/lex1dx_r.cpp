@@ -40,7 +40,9 @@ Rcpp::List cluster_fit(Rcpp::NumericVector x, int k, std::string mode, double M,
         Rcpp::Named("sig") = r.sig,
         Rcpp::Named("sweeps") = r.sweeps, Rcpp::Named("moves") = r.moves,
         Rcpp::Named("presorted") = r.presorted,
-        Rcpp::Named("solver_used") = r.solver_used);
+        Rcpp::Named("solver_used") = r.solver_used,
+        Rcpp::Named("guarded") = r.guarded,
+        Rcpp::Named("candidate") = r.candidate);
 }
 
 // [[Rcpp::export(.default_M)]]

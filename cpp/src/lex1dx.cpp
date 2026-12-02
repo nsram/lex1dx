@@ -6,6 +6,7 @@
 #include "lex1dx/lex1dx.hpp"
 
 #include "detail.hpp"
+#include "guarded.hpp"
 #include "siggroup.hpp"
 #include "tuned_collapse.hpp"
 #include "kmeans.h"
@@ -16,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <memory>
+#include <new>
 #include <utility>
 
 namespace lex1dx {
@@ -39,7 +41,7 @@ void check_finite(const double* xs, std::size_t n) {
                  "; only finite values are allowed");
 }
 
-void check_weights(const double* ws, std::size_t n) {
+void check_weights(const double* ws, std::size_t n, guarded::WeightStats& st) {
     if (ws == nullptr) fail("weights pointer is null");
     double W = 0;
     for (std::size_t i = 0; i < n; ++i) {
@@ -47,6 +49,12 @@ void check_weights(const double* ws, std::size_t n) {
             fail("weight at index " + std::to_string(i) + " is " + show(ws[i]) +
                  "; weights must be finite and >= 0");
         W += ws[i];
+        // weight guard statistics (read only when weights are given)
+        if (ws[i] == 0.0) st.has_zero = true;
+        else {
+            if (ws[i] < st.min_pos) st.min_pos = ws[i];
+            if (ws[i] > st.max_pos) st.max_pos = ws[i];
+        }
     }
     if (!(W > 0) || !std::isfinite(W))
         fail("weights must sum to a positive finite total, got " + show(W));
@@ -300,6 +308,39 @@ Result summarize_weighted(const std::vector<double>& sorted, const std::vector<d
     return r;
 }
 
+// Weight guard only: means and SSE from guarded::bin_moments_stable (positive weights only,
+// origin at a positive-weight point, two passes). Zero-weight rows stay in their bins.
+Result summarize_stable(const std::vector<double>& sorted, const std::vector<double>& w,
+                        std::vector<int> b, int D, int Dprime, int sig,
+                        lex::detail::RefineStats stats, bool presorted,
+                        const std::string& solver_used) {
+    const int k = static_cast<int>(b.size()) - 1;
+    Result r;
+    r.sizes.resize(k);
+    r.centers.resize(k);
+    r.upper.resize(k);
+    double sse = 0;
+    for (int i = 0; i < k; ++i) {
+        const int lo = b[i], hi = b[i + 1];
+        double mean = 0, part = 0;
+        guarded::bin_moments_stable(sorted.data(), w.data(), lo, hi, mean, part);
+        sse += part;
+        r.sizes[i] = hi - lo;
+        r.centers[i] = mean;
+        r.upper[i] = sorted[hi - 1];
+    }
+    r.bounds = std::move(b);
+    r.sse = sse;
+    r.D = D;
+    r.Dprime = Dprime;
+    r.sig = sig;
+    r.sweeps = stats.sweeps;
+    r.moves = stats.moves;
+    r.presorted = presorted;
+    r.solver_used = solver_used;
+    return r;
+}
+
 } // namespace
 
 Result cluster(const double* xs, std::size_t n, int k, const Options& options) {
@@ -313,7 +354,9 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
         fail("tolerance must be in (0, 1), got " + show(options.tolerance));
     int used_sig = resolve_sig(options);
     const bool weighted = (weights != nullptr);
-    if (weighted) check_weights(weights, n);
+    guarded::WeightStats wstats;
+    if (weighted) check_weights(weights, n, wstats);
+    const bool weight_guard = guarded::weight_guard_fires(weighted, wstats);
 
     std::vector<double> sorted(xs, xs + n);
     std::vector<double> wts;
@@ -375,6 +418,11 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
         else groups = tuned_collapse(a, m, nullptr);
     }
 
+    // Value guard: constant-time check on the raw endpoints of the first two and last two
+    // groups (grouped precision maps group bounds to raw elements through elem_start).
+    const bool value_guard = guarded::value_guard_fires(
+        map_groups ? sorted.data() : a.sorted.data(), groups, map_groups ? elem_start.data() : nullptr);
+
     const std::string requested = (options.solver == Solver::Ckmeans) ? "ckmeans" : "wilber";
     std::string solver_used = requested;
     std::vector<int> b;
@@ -399,15 +447,57 @@ Result cluster(const double* xs, std::size_t n, int k, const double* weights, co
     const bool preserve_exact = (options.mode == Mode::Exact && used_sig == 0);
     if (!preserve_exact)
         stats = lex::detail::refine(a, b, options.tolerance);
+
+    // Value guard, full precision (sig = 0), DP ran: extra candidates. Candidate 0 (above) is
+    // the 0.1.6 result. Candidate 1: exact_local on the groups (then Refine unless Exact).
+    // Candidate 2 (not Exact): Collapse to k, then Refine. A candidate replaces the current best
+    // only if guarded::strictly_better (finite, and lower by more than a relative 1e-12), so
+    // ties and rounding-level differences keep the incumbent (Candidate 0, or Candidate 1 if it
+    // has already won). Candidate 1 is skipped, never thrown, if its back-pointer table would
+    // exceed the 2 GiB cap or if a positive weight divided by the largest weight would be zero
+    // or a subnormal value.
+    int candidate = 0;
+    const int G = static_cast<int>(groups.size()) - 1;
+    if (value_guard && used_sig == 0 && !map_groups && kk > 1 && kk < G) {
+        const double* xr = a.sorted.data();
+        const double* wr = weighted ? a.elem_weight.data() : nullptr;
+        double best = guarded::stable_sse(xr, wr, b);
+        try {
+            if (guarded::extra_candidate_fits(kk, G) && guarded::weights_normalize(weighted, wstats)) {
+                std::vector<int> b1 = guarded::exact_local(xr, wr, weighted ? wstats.max_pos : 1.0, groups, kk);
+                lex::detail::RefineStats s1;
+                if (!preserve_exact) s1 = lex::detail::refine(a, b1, options.tolerance);
+                const double c1 = guarded::stable_sse(xr, wr, b1);
+                if (guarded::strictly_better(c1, best)) { best = c1; b = std::move(b1); stats = s1; candidate = 1; }
+            }
+        } catch (const std::bad_alloc&) {
+            // skip Candidate 1
+        }
+        if (options.mode != Mode::Exact) {
+            std::vector<int> b2 = tuned_collapse(a, kk, nullptr);
+            const lex::detail::RefineStats s2 = lex::detail::refine(a, b2, options.tolerance);
+            const double c2 = guarded::stable_sse(xr, wr, b2);
+            if (guarded::strictly_better(c2, best)) { best = c2; b = std::move(b2); stats = s2; candidate = 2; }
+        }
+    }
+
     if (map_groups) b = map_raw(b, elem_start, true);
     // Ungrouped fits moved the raw buffers into Atoms. Grouped fits still own
     // their raw buffers here because Atoms owns the group means and weights.
     const auto& raw = map_groups ? sorted : a.sorted;
+    Result r;
     if (weighted) {
         const auto& raw_weights = map_groups ? wts : a.elem_weight;
-        return summarize_weighted(raw, raw_weights, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
+        if (weight_guard)
+            r = summarize_stable(raw, raw_weights, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
+        else
+            r = summarize_weighted(raw, raw_weights, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
+    } else {
+        r = summarize_raw(raw, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
     }
-    return summarize_raw(raw, std::move(b), D, Dprime, used_sig, stats, !did_sort, solver_used);
+    r.guarded = value_guard || weight_guard;
+    r.candidate = candidate;
+    return r;
 }
 
 int Result::assign(double x) const {

@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "lex1dx"
-version = "0.1.6"
+version = "0.1.7"
 description = "Fast 1-D k-means with an empirical 0.01% relative excess SSE target for the default pipeline"
 readme = "README.md"
 requires-python = ">=3.11"

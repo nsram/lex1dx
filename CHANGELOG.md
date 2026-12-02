@@ -2,6 +2,18 @@
 
 Dates are the GitHub tag dates, in America/New_York.
 
+## 0.1.7 — Guarded numerical edge cases
+
+Serial release based on 0.1.6 (`3b0b7df`). No parallel code.
+
+- Two guards are checked on every fit. The value guard reads the raw endpoints of the first two and last two Collapse groups (six loads, no data pass). It fires when an endpoint gap exceeds 2^26 times the span of the rest, or, with at least four groups, the interior span. The weight guard fires on a zero weight, or on positive weights spanning a factor of at least 1e6. When neither fires, the 0.1.6 path runs unchanged.
+- `Result.guarded` (a guard fired) and `Result.candidate` (0 = usual fit, 1 = local-origin DP, 2 = Collapse to k then Refine) are new in C++, Python, R, and Scala. `solver_used` keeps its 0.1.6 meaning.
+- Value guard at full precision (`sig = 0`): the 0.1.6 result is Candidate 0. Candidate 1 is a new local-origin DP (a segment tree of Chan merges with normalized weights, O(k d log d)). Candidate 2, outside `mode = "exact"`, is Collapse to k followed by Refine. An extra candidate replaces the incumbent (Candidate 0, or Candidate 1 if it has already won) only if its two-pass raw SSE is finite and lower by more than a relative 1e-12. Candidate 1 is skipped, not thrown, if its table would exceed 2 GiB or if a positive weight divided by the largest weight scales to zero or a subnormal value.
+- Weight guard: the solver path is unchanged. Reported means and SSE use positive weights only, with a two-pass residual about a positive-weight origin; a positive weight that scales to zero or a subnormal value still adds its term, computed unscaled. When only the weight guard fires, cuts are unchanged.
+- In `mode = "exact"`, `[0, 1, 4, 1e10]` (k = 3), the six-point `[0, A, A+1, A+4, A+4.5, A+9]` at A = 1e10 (k = 4), `[0] + 1e12 + [4, 15, 16, 22, 23, 36]` (k = 3), and weighted `[0, 1, 3, 1e14]` (k = 3, Wilber) now return the optimum. The reported SSE of `[0, 5e7, 5e7+1]` with weights `[0, 1, 1]` (k = 1) is now 0.5, not 0.
+- New stress pins in C++ (`cpp/tests/test_guarded.cpp`), Python, R, and Scala. Expected cuts and SSE come from exact rational enumeration. Regressions pinned with scaled weights (k = 3): `[-1e10, 7, 15, 18]`, weights `[1, 1e160, 1e-200, 1]`, exact ckmeans keeps `0, 1, 2, 4` and reports 9e-200 (0.1.6: 0); `[-1e14, 12, 15, 16, 19]`, weights `[2, 1, 3, 3, 1]` (a tie at SSE 12), full precision keeps the 0.1.6 cut `0, 1, 4, 5`, also with the weight on 12 one ulp below 1; `[-1e10, 7, 15, 22]`, weights `[1, 1e100, 7e-224, 1]` (7e-224 / 1e100 is subnormal), full precision and exact ckmeans keep `0, 1, 2, 4` and report 3.43e-222 (0.1.6: 0), with the bin SSEs 4.48e-222 for `[7, 15]` and 3.43e-222 for `[15, 22]` pinned. Tiny SSE checks are relative only.
+- Not covered: interior gaps in `mode = "exact"`, binary64 square overflow (`[0, 1e154, 4e154]`), a second candidate under grouped precision, and a solver change on the weight guard alone. See the README section "Numerical edge cases".
+
 ## 0.1.6 — Performance update
 
 This performance update is based on tag v0.1.5, commit `5ce6ecc`.

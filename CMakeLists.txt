@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(lex1dx VERSION 0.1.6 LANGUAGES CXX)
+project(lex1dx VERSION 0.1.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,7 +49,7 @@ endif()
 
 if(LEX1DX_BUILD_TESTS)
   enable_testing()
-  foreach(t edge quality agree review)
+  foreach(t edge quality agree review guarded)
     add_executable(test_${t} cpp/tests/test_${t}.cpp)
     target_link_libraries(test_${t} PRIVATE lex1dx)
     target_include_directories(test_${t} PRIVATE ${PROJECT_SOURCE_DIR}/cpp/src ${PROJECT_SOURCE_DIR}/cpp/include)

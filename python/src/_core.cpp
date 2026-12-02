@@ -38,6 +38,8 @@ nb::dict to_dict(const lex1dx::Result& r) {
     d["moves"] = r.moves;
     d["presorted"] = r.presorted;
     d["solver_used"] = r.solver_used;
+    d["guarded"] = r.guarded;
+    d["candidate"] = r.candidate;
     return d;
 }
 
