@@ -4,7 +4,7 @@
   R CMD check --as-cran (including the PDF manual)
 
 GitHub Actions (ubuntu-latest, macos-latest, windows-latest) and win-builder
-were used for 0.1.3–0.1.4 and have not been re-run on this 0.1.6 tree; they should
+were used for 0.1.3–0.1.4 and have not been re-run on this 0.1.7 tree; they should
 be run before the CRAN upload. A local macOS --as-cran --no-manual check
 was also used for 0.1.3 and has not been repeated here.
 

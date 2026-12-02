@@ -1,7 +1,7 @@
 Package: lex1dx
 Type: Package
 Title: Fast One-Dimensional k-Means and Scalar Quantization
-Version: 0.1.6
+Version: 0.1.7
 Authors@R: c(
     person("N.", "Sriram",
            email = "comunaware@gmail.com",

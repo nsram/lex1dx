@@ -53,7 +53,16 @@ cluster(x, k, mode = "tuned", sig = NULL, M = NULL, tolerance = 1e-11,
 \value{
 A list with \code{bounds}, \code{sizes}, \code{centers}, \code{upper},
 \code{sse}, \code{D}, \code{Dprime}, \code{sig}, \code{sweeps},
-\code{moves}, \code{presorted}, and \code{solver_used}.
+\code{moves}, \code{presorted}, \code{solver_used}, \code{guarded}, and
+\code{candidate}. \code{guarded} is \code{TRUE} when a numerical guard
+fired: an endpoint group more than \eqn{2^{26}}{2^26} times the span of the
+rest away, or weights with a zero or spanning a factor of \eqn{10^6}{1e6} or
+more. \code{candidate} is 0 for the usual fit, 1 for the guarded
+local-origin DP, and 2 for Collapse to k then Refine. These candidates are
+tried only when the value guard fires at full precision; a guarded candidate
+replaces the incumbent (the usual fit, or an earlier candidate that already
+won) only if its SSE is lower by more than a relative
+\eqn{10^{-12}}{1e-12}.
 }
 \seealso{
   \code{\link{default_M}}, \code{\link{load_dataset}},

@@ -334,6 +334,7 @@ Worked scripts are in [`examples/cluster_athletics.py`](https://github.com/nsram
 
 ## Release history
 
+- **0.1.7.** Guarded numerical edge cases. A value guard (an extreme endpoint gap) and a weight guard (a zero weight, or positive weights spanning 1e6 or more) are checked on every fit; when neither fires, the 0.1.6 path runs unchanged. `Result.guarded` and `Result.candidate` report what happened. See "Numerical edge cases" in the repository README.
 - **0.1.6.** Faster batch Collapse and significant-digit grouping, with fewer allocations. The documentation describes 0.01% REE as an empirical target for the default pipeline.
 - **0.1.5** (2026-11-28). Serial bug fixes: Refine no longer undoes a unique exact-DP optimum in full-precision Exact mode; reported means and SSE use a bin-local origin; Sig5 grouping at a vanishing quantum always advances; `assign(NaN)` is rejected. The sidebar Changelog link and this history section are included in the PyPI page.
 - **0.1.4** (2026-11-27). When the default Wilber solver's λ search fails (an empty interval, typically on collinear SSE*(k)), lex1dx falls back to the Fisher / Ckmeans DP instead of throwing, with a 2 GiB table cap. The result includes `solver_used`. The R `tolerance` check now matches the C++ core.

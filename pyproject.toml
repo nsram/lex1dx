@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "lex1dx"
-version = "0.1.6"
+version = "0.1.7"
 description = "Fast 1-D k-means clustering and scalar quantization with an empirical 0.01% relative excess SSE target for the default pipeline"
 keywords = ["kmeans", "k-means", "1d", "1-d", "one-dimensional", "univariate", "1d k-means", "1d clustering", "clustering", "scalar quantization", "binning", "histogram", "jenks", "natural breaks"]
 readme = {file = "python/README.md", content-type = "text/markdown"}

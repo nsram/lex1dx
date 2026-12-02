@@ -43,7 +43,9 @@ final case class Result(
     sweeps: Int,
     moves: Int,
     presorted: Boolean,
-    solverUsed: String = "wilber" // "wilber" or "ckmeans"; mirrors the request if the DP is skipped
+    solverUsed: String = "wilber", // "wilber" or "ckmeans"; mirrors the request if the DP is skipped
+    guarded: Boolean = false, // a numerical guard fired (value or weight guard); see README
+    candidate: Int = 0 // 0 = the 0.1.6 path; 1 = guarded local-origin DP; 2 = Collapse to k + Refine
 ):
   def k: Int = counts.length
   /** Bin index for x: the first bin whose upper value is >= x (the last bin if none).
@@ -88,7 +90,9 @@ object Lex:
       i += 1
 
     val weighted = weights != null
-    if weighted then checkWeights(weights, xs.length)
+    val wstats = Guarded.WeightStats()
+    if weighted then checkWeights(weights, xs.length, wstats)
+    val weightGuard = Guarded.weightGuardFires(weighted, wstats)
 
     val sorted = xs.map(_ + 0.0)
     val wts = if weighted then weights.clone() else null
@@ -138,6 +142,10 @@ object Lex:
         if m >= atoms.d then atoms.start
         else Collapse(atoms, m)
 
+    // Value guard: constant-time check on the raw endpoints of the first two and last two groups.
+    val valueGuard = Guarded.valueGuardFires(
+      if mapGroups then sorted else atoms.sorted, groups, if mapGroups then elemStart else null)
+
     val requested = if options.solver == Solver.Ckmeans then "ckmeans" else "wilber"
     var solverUsed = requested
     val b0: Array[Int] =
@@ -162,17 +170,59 @@ object Lex:
     // Skip Refine so a verified DP optimum cannot be undone by a tie move.
     val preserveExact = options.mode == Mode.Exact && usedSig == 0
     val boundsWork = if !preserveExact && (b0 eq atoms.start) then b0.clone() else b0
-    val (refineSweeps, refineMoves) =
+    var (refineSweeps, refineMoves) =
       if preserveExact then (0, 0)
       else
         val refine = Refine(atoms, boundsWork, options.tolerance)
         refine.run()
         (refine.sweeps, refine.moves)
-    val raw = if mapGroups then mapRaw(boundsWork, elemStart, true) else boundsWork
-    if weighted then
-      summarizeWeighted(sorted, wts, raw, D, Dprime, usedSig, refineSweeps, refineMoves, !didSort, solverUsed)
-    else
-      summarize(sorted, raw, D, Dprime, usedSig, refineSweeps, refineMoves, !didSort, solverUsed)
+
+    // Value guard at full precision with a DP: extra candidates, as in cpp/src/lex1dx.cpp.
+    // A candidate replaces the current best only if Guarded.strictlyBetter (finite, lower by
+    // more than a relative 1e-12), so ties keep the incumbent. Candidate 1 is skipped over the
+    // 2 GiB cap or if a positive weight divided by the largest weight would be zero or a
+    // subnormal value.
+    var best = boundsWork
+    var candidate = 0
+    val G = groups.length - 1
+    if valueGuard && usedSig == 0 && !mapGroups && kk > 1 && kk < G then
+      val xr = atoms.sorted
+      val wr = if weighted then atoms.elemWeight else null
+      var bestSse = Guarded.stableSse(xr, wr, best)
+      if Guarded.extraCandidateFits(kk, G) && Guarded.weightsNormalize(weighted, wstats) then
+        try
+          val b1 = Guarded.exactLocal(xr, wr, if weighted then wstats.maxPos else 1.0, groups, kk)
+          var s1 = (0, 0)
+          if !preserveExact then
+            val r1 = Refine(atoms, b1, options.tolerance)
+            r1.run()
+            s1 = (r1.sweeps, r1.moves)
+          val c1 = Guarded.stableSse(xr, wr, b1)
+          if Guarded.strictlyBetter(c1, bestSse) then
+            bestSse = c1; best = b1; candidate = 1
+            refineSweeps = s1._1; refineMoves = s1._2
+        catch case _: OutOfMemoryError => () // skip Candidate 1
+      if options.mode != Mode.Exact then
+        val b2 = Collapse(atoms, kk).clone()
+        val r2 = Refine(atoms, b2, options.tolerance)
+        r2.run()
+        val c2 = Guarded.stableSse(xr, wr, b2)
+        if Guarded.strictlyBetter(c2, bestSse) then
+          bestSse = c2; best = b2; candidate = 2
+          refineSweeps = r2.sweeps; refineMoves = r2.moves
+
+    val raw = if mapGroups then mapRaw(best, elemStart, true) else best
+    val res =
+      if weighted then
+        if weightGuard then
+          summarizeStable(sorted, wts, raw, D, Dprime, usedSig, refineSweeps, refineMoves, !didSort, solverUsed)
+        else
+          summarizeWeighted(sorted, wts, raw, D, Dprime, usedSig, refineSweeps, refineMoves, !didSort, solverUsed)
+      else
+        summarize(sorted, raw, D, Dprime, usedSig, refineSweeps, refineMoves, !didSort, solverUsed)
+    if valueGuard || weightGuard || candidate != 0 then
+      res.copy(guarded = valueGuard || weightGuard, candidate = candidate)
+    else res
 
   /** Paper-faithful exact DP, used only as a quality reference in tests. */
   def exact(xs: Array[Double], k: Int): Result =
@@ -194,7 +244,7 @@ object Lex:
       )
     else options.sig
 
-  private def checkWeights(weights: Array[Double], n: Int): Unit =
+  private def checkWeights(weights: Array[Double], n: Int, st: Guarded.WeightStats): Unit =
     if weights.length != n then
       throw new IllegalArgumentException(
         s"weights size must match the input length, got ${weights.length} and $n"
@@ -209,6 +259,7 @@ object Lex:
           s"weight at index $i is $shown; weights must be finite and >= 0"
         )
       W += w
+      st.record(w)
       i += 1
     if !(W > 0) || W.isNaN || W.isInfinite then
       throw new IllegalArgumentException(s"weights must sum to a positive finite total, got $W")
@@ -470,6 +521,38 @@ object Lex:
       val lo = b(bin)
       val hi = b(bin + 1)
       val (mean, part) = binMomentsWeighted(sorted, w, lo, hi)
+      sse += part
+      counts(bin) = hi - lo
+      means(bin) = mean
+      upper(bin) = sorted(hi - 1)
+      bin += 1
+    Result(IArray.unsafeFromArray(b), IArray.unsafeFromArray(counts),
+      IArray.unsafeFromArray(means), IArray.unsafeFromArray(upper),
+      sse, D, Dprime, sig, sweeps, moves, presorted, solverUsed)
+
+  /** Weight guard only: means and SSE from Guarded.binMomentsStable (positive weights only). */
+  private def summarizeStable(
+      sorted: Array[Double],
+      w: Array[Double],
+      b: Array[Int],
+      D: Int,
+      Dprime: Int,
+      sig: Int,
+      sweeps: Int,
+      moves: Int,
+      presorted: Boolean,
+      solverUsed: String
+  ): Result =
+    val k = b.length - 1
+    val counts = new Array[Int](k)
+    val means = new Array[Double](k)
+    val upper = new Array[Double](k)
+    var sse = 0.0
+    var bin = 0
+    while bin < k do
+      val lo = b(bin)
+      val hi = b(bin + 1)
+      val (mean, part) = Guarded.binMomentsStable(sorted, w, lo, hi)
       sse += part
       counts(bin) = hi - lo
       means(bin) = mean

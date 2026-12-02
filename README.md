@@ -46,6 +46,37 @@ Refine is unchanged in role: it locally improves the cuts.
 
 k larger than the number of atoms is clamped to that number.
 
+## Numerical edge cases
+
+Since 0.1.7, two guards are checked on every fit. When neither fires, the fit runs the 0.1.6 code path and `Result.guarded` is false.
+
+- **Value guard.** After the M groups exist, lex1dx reads the raw first and last values of the first two and last two groups. That is six loads and a few divisions, with no extra pass over the data. The guard fires when an endpoint gap is more than 2^26 times the span of the remaining groups. With at least four groups, it also fires when the larger endpoint gap is more than 2^26 times the interior span. Under grouped precision (`sig > 0`), group bounds are first mapped to raw elements.
+- **Weight guard.** It fires on weighted input that has a zero weight, or whose largest positive weight is at least 1e6 times the smallest.
+
+`Result.guarded` is true when either guard fired. A true value does not mean the result differs from 0.1.6. `Result.solver_used` still names the 0.1.6 DP (`"wilber"` or `"ckmeans"`). `Result.candidate` tells which result was returned: 0 for the usual fit, 1 for the local-origin DP below, and 2 for Collapse to k followed by Refine.
+
+When the value guard fires at full precision (`sig = 0`) and the DP runs, the usual result is Candidate 0. lex1dx then tries extra candidates:
+
+- Candidate 1 is a Fisher-style DP whose interval costs come from a segment tree of Chan merges. Each node stores its raw left value, normalized weight, mean offset, and squared deviations, so costs never subtract large prefix sums. Weights are divided by the largest weight first. In `mode = "exact"` it is not refined. Otherwise Refine runs after it.
+- Candidate 2 is Collapse to k followed by Refine. It is skipped in `mode = "exact"`.
+
+All candidates are scored by a two-pass raw SSE. An extra candidate is returned only if its SSE is finite and lower by more than a relative 1e-12, so ties and rounding-level differences keep the incumbent: Candidate 0, or Candidate 1 if it has already won, in which case Candidate 2 is compared with Candidate 1. Candidate 1 is skipped, and nothing is thrown, if its back-pointer table would exceed the 2 GiB cap or if a positive weight divided by the largest weight scales to zero or a subnormal value. The 0.1.6 error on a Wilber-to-ckmeans fallback over 2 GiB is unchanged.
+
+When the weight guard fires, the solver path is unchanged. Bin means and the reported SSE use positive weights only: a two-pass residual about a positive-weight origin. A positive weight that scales to zero or a subnormal value when divided by the bin's largest weight still adds its term, computed unscaled. Zero-weight rows stay in their bins, and a bin whose total weight is 0 reports SSE 0. When only the weight guard fires, the cuts are the 0.1.6 cuts.
+
+Examples covered by the tests, with the expected cuts and SSE from exact rational enumeration of all partitions:
+
+- `mode = "exact"`: `[0, 1, 4, 1e10]` with k = 3 now gives SSE 0.5, not 4.5, with either solver. `[0, 1, 4, 1e9]` with k = 3 gives 0.5 with Wilber, not 4.5. `[0, 1e10, 1e10+1, 1e10+4, 1e10+4.5, 1e10+9]` with k = 4 gives 5/8, not 26/3. `[0] + 1e12 + [4, 15, 16, 22, 23, 36]` with k = 3 gives 632/3, not 273.25 (Wilber) or 230 (ckmeans). `[0, 1, 3, 1e14]` with weights `[1e4, 1e-4, 1e-4, 1e4]` and k = 3 gives the cut with SSE about 1e-4 with Wilber, not 2e-4. Full precision already returned these cuts with the default Wilber solver. With `solver = "ckmeans"` at full precision, the 1e12 example now gives 632/3 instead of 230.
+- Weight guard: `[0, 5e7, 5e7+1]` with weights `[0, 1, 1]` and k = 1 reports SSE 0.5, not 0. `[0, 1e8, 1e8+1, 2e8, 2e8+1]` with weights `[0, 1, 1, 1, 1]` and k = 2 reports 1.0, not 0.5. With weights `[1e-24, 1, 1]` on `[0, 5e7, 5e7+1]`, k = 1 reports 0.5000000025, not 0. The cuts did not change.
+- Scaled weights: `[-1e10, 7, 15, 18]` with weights `[1, 1e160, 1e-200, 1]` and k = 3 in `mode = "exact"` with ckmeans keeps the cut `0, 1, 2, 4` and now reports SSE 9e-200, not 0. Exact Wilber and full precision still return the 0.1.6 cut `0, 1, 3, 4`, now reported as 6.4e-199. `[-1e14, 12, 15, 16, 19]` with weights `[2, 1, 3, 3, 1]` and k = 3 has a tie at SSE 12 between `0, 1, 2, 5` and `0, 1, 4, 5`; full precision keeps the 0.1.6 cut `0, 1, 4, 5`, also when the weight on 12 is one ulp below 1 (then `0, 1, 4, 5` is the unique optimum). `[-1e10, 7, 15, 22]` with weights `[1, 1e100, 7e-224, 1]` and k = 3: 7e-224 / 1e100 is the smallest subnormal. The two-pass SSE of the bin `[7, 15]` is 4.48e-222 and of `[15, 22]` is 3.43e-222. Full precision and exact mode with ckmeans keep the 0.1.6 cut `0, 1, 2, 4` and report 3.43e-222 (0.1.6 reported 0). Wilber still returns the 0.1.6 cut `0, 1, 3, 4`, now reported as 4.48e-222.
+
+Not covered in 0.1.7:
+
+- Interior gaps in `mode = "exact"`, such as `[0, 1, 4, 1e10, 1e10+2]` with k = 3. Exact returns 6.5 (Wilber) or 26/3 (ckmeans). The optimum is 2.5. Detecting this interior-gap case would require an additional trigger, which is outside 0.1.7; default full precision already reaches the optimal 2.5.
+- Inputs whose squared deviations overflow binary64, such as `[0, 1e154, 4e154]`. The cuts are optimal, but the reported SSE is `inf`.
+- A second candidate under grouped precision (`sig > 0`). The value guard is still checked and `guarded` is reported, and the weight guard still changes the reported SSE.
+- A solver change on the weight guard alone. For `[0, 1, 4]` with weights `[1e308, 1, 1]` and k = 2, exact mode with Wilber still returns bounds `0, 1, 3` (SSE 4.5). The optimum is `0, 2, 3` (SSE 1). Full precision and ckmeans return the optimum.
+
 ## Build and use (C++)
 
 From the repository root, with CMake 3.21+ and a C++17 compiler:
@@ -124,7 +155,7 @@ From the `r/` directory, with a C++17 compiler. `configure` copies the C++ core 
 ```
 sh tools/sync_core.sh
 R CMD build .
-R CMD check --no-manual --no-vignettes lex1dx_0.1.6.tar.gz
+R CMD check --no-manual --no-vignettes lex1dx_0.1.7.tar.gz
 ```
 
 ```r

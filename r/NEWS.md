@@ -1,3 +1,15 @@
+# lex1dx 0.1.7
+
+- Two numerical guards (an extreme endpoint gap; a zero weight or positive weights spanning a
+  factor of 1e6 or more). When neither fires, the 0.1.6 path runs unchanged.
+- The result has new fields `guarded` and `candidate`.
+- When the value guard fires at full precision, a local-origin DP (and, outside `mode = "exact"`,
+  Collapse to k) is tried after the usual fit and kept only if its SSE is lower than the
+  incumbent's by more than a relative 1e-12.
+- When the weight guard fires, reported means and SSE use positive weights only. A positive
+  weight that scales to zero or a subnormal value when divided by the largest weight still adds
+  its term.
+
 # lex1dx 0.1.6
 
 - Faster batch Collapse and significant-digit grouping in the shared C++ core, with fewer allocations.

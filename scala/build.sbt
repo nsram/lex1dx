@@ -1,5 +1,5 @@
 ThisBuild / organization := "io.github.nsram"
-ThisBuild / version := "0.1.6"
+ThisBuild / version := "0.1.7"
 ThisBuild / scalaVersion := "3.3.4"
 ThisBuild / licenses := Seq("MIT" -> url("https://opensource.org/licenses/MIT"))
 
