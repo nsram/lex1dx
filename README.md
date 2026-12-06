@@ -171,6 +171,54 @@ w <- cluster(vals, 4L, weights = counts)
 `M = NULL` (the default) uses `default_M(k) = max(4096, 32 * k)`.
 `solver` is `"wilber"` (default) or `"ckmeans"`.
 
+## Parallel run-time settings
+
+This branch adds a multithreaded path, controlled by environment variables. The C++ `Options` struct, and the Python, R and Scala bindings, have no threads argument.
+
+The four switches that turn the path on are:
+
+- `LEX1DX_PAR_THREADS`: worker count. A positive integer. The default is 1. A missing, non-numeric, or non-positive value is read as 1.
+- `LEX1DX_PAR_SORT`: a non-zero integer turns on the parallel sort (Boost.Sort when those headers were found at build time, otherwise `std::sort`). The default is off (unset or 0).
+- `LEX1DX_PAR_COLLAPSE`: a non-zero integer turns on the parallel Tuned Collapse. The default is off.
+- `LEX1DX_PAR_MISC`: a non-zero integer turns on the parallel prelude, Atoms build and bin summaries. The default is off.
+
+`LEX1DX_PAR_THREADS` alone does not run any phase in parallel. Set the three phase switches as well.
+
+The variables are read once, on the first `cluster()` call in the process. Later changes to the environment have no effect.
+
+The other variables in `cpp/src/par.hpp` are tuning knobs. `LEX1DX_PAR_AUTO`, `LEX1DX_PAR_MAXTHREADS`, `LEX1DX_PAR_MINCHUNK` and `LEX1DX_PAR_SERIALBELOW` select a size-based thread rule, which overrides `LEX1DX_PAR_THREADS` when auto mode is on. `LEX1DX_PAR_MINPAR` is the smallest region that is split across threads (default 32,768). `LEX1DX_REFINE_ACTIVE` turns exact active-set skipping in Refine on or off (default on). The public results stay the same when these knobs change.
+
+In the shell, set the variables in the environment of the program:
+
+```
+LEX1DX_PAR_THREADS=8 LEX1DX_PAR_SORT=1 LEX1DX_PAR_COLLAPSE=1 LEX1DX_PAR_MISC=1 ./my_program
+```
+
+In Python, set them before `import lex1dx`, or at least before the first `cluster()` call:
+
+```python
+import os
+os.environ["LEX1DX_PAR_THREADS"] = "8"
+os.environ["LEX1DX_PAR_SORT"] = "1"
+os.environ["LEX1DX_PAR_COLLAPSE"] = "1"
+os.environ["LEX1DX_PAR_MISC"] = "1"
+import lex1dx
+```
+
+In R, set them before `library(lex1dx)`, or at least before the first `cluster()` call:
+
+```r
+Sys.setenv(
+  LEX1DX_PAR_THREADS = "8",
+  LEX1DX_PAR_SORT = "1",
+  LEX1DX_PAR_COLLAPSE = "1",
+  LEX1DX_PAR_MISC = "1"
+)
+library(lex1dx)
+```
+
+A manually triggered GitHub Action builds the serial-versus-parallel stress programs and runs them with Boost.Sort installed. Once `.github/workflows/stress.yml` is on main, open Actions, choose "Stress (manual)", click Run workflow, paste a commit SHA such as `b5ae34f` into `ref`, and leave Boost on. The workflow is at https://github.com/nsram/lex1dx/actions/workflows/stress.yml.
+
 ## Histogram
 
 `histogram()` in Python and R draws the fitted bins as a horizontal table, one row per bin, from the lowest bin at the top.
