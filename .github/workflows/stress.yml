@@ -1,0 +1,98 @@
+# Stress tests (manual)
+#
+# GitHub lists and starts a workflow_dispatch workflow only if this file is on
+# the default branch (main). The four programs live in cpp/stress/ on
+# dev-0.2.0-on-0.1.7, so the job checks out the `ref` input. Paste a commit SHA
+# such as b5ae34f, or use the branch name. The tree that the TOMS paper cites
+# (b5ae34f) is not changed by adding this file to main.
+#
+# This is not part of the regular CI. It builds with LEX1DX_BUILD_STRESS=ON
+# and runs stress_sig5, stress_cluster, stress_collapse and stress_refine.
+#
+# To run it, once this file is on main:
+#   1. Open https://github.com/nsram/lex1dx/actions/workflows/stress.yml
+#      (Actions, then "Stress (manual)").
+#   2. Click "Run workflow".
+#   3. Paste a commit SHA such as b5ae34f into `ref`.
+#   4. Leave Boost on, so libboost-dev is installed and the Boost.Sort path is
+#      the one that is built and checked.
+#
+name: Stress (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to test (must contain cpp/stress)"
+        required: true
+        default: "dev-0.2.0-on-0.1.7"
+      boost:
+        description: "Install Boost.Sort (libboost-dev) so the block_indirect_sort path is built"
+        type: boolean
+        required: true
+        default: true
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install Boost headers (Boost.Sort)
+        if: ${{ inputs.boost }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libboost-dev
+          ls /usr/include/boost/sort/block_indirect_sort/block_indirect_sort.hpp
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DLEX1DX_BUILD_STRESS=ON -DLEX1DX_BUILD_TESTS=OFF -DLEX1DX_BUILD_CLI=OFF \
+            2>&1 | tee cmake.log
+
+      - name: Check which sort path was configured
+        run: |
+          if [ "${{ inputs.boost }}" = "true" ]; then
+            grep -q "Boost.Sort found" cmake.log || { echo "::error::Boost.Sort requested but CMake did not find it"; exit 1; }
+          else
+            grep -q "Boost.Sort headers not found" cmake.log || { echo "::error::expected the std::sort fallback"; exit 1; }
+          fi
+
+      - name: Build
+        run: cmake --build build -j 4
+
+      - name: Check the built library really contains the Boost path
+        if: ${{ inputs.boost }}
+        run: |
+          nm -C build/liblex1dx.a | grep -q 'boost::sort' || { echo "::error::no boost::sort symbols in liblex1dx.a"; exit 1; }
+
+      - name: Run the four stress programs
+        # Each program returns nonzero if any serial-vs-parallel result differs, so ctest fails on a mismatch.
+        run: |
+          set -o pipefail
+          ctest --test-dir build -R '^stress_(sig5|cluster|collapse|refine)$' --output-on-failure -V --timeout 3000 \
+            2>&1 | tee stress.log
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Stress run"
+            echo "- commit: \`$(git rev-parse HEAD)\` (ref \`${{ inputs.ref }}\`), Boost.Sort requested: \`${{ inputs.boost }}\`"
+            echo "- $(grep -m1 -E 'Boost.Sort (found|headers not found)' cmake.log)"
+            echo '```'
+            grep -E '(cases=[0-9]+ mismatches=[0-9]+|refine stress: )' stress.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-logs
+          path: |
+            cmake.log
+            stress.log
