@@ -2,9 +2,10 @@
 #
 # GitHub lists and starts a workflow_dispatch workflow only if this file is on
 # the default branch (main). The four programs live in cpp/stress/ on
-# dev-0.2.0-on-0.1.7, so the job checks out the `ref` input. Paste a commit SHA
-# such as b5ae34f, or use the branch name. The tree that the TOMS paper cites
-# (b5ae34f) is not changed by adding this file to main.
+# dev-0.2.0-on-0.1.7, so the job checks out the `ref` input. Paste the full
+# 40-character commit SHA (b5ae34f944d92e06e4cff32bd6863882d8292b2e) or a
+# branch name. actions/checkout cannot fetch a short SHA. The tree that the
+# TOMS paper cites (b5ae34f) is not changed by adding this file to main.
 #
 # This is not part of the regular CI. It builds with LEX1DX_BUILD_STRESS=ON
 # and runs stress_sig5, stress_cluster, stress_collapse and stress_refine.
@@ -13,7 +14,9 @@
 #   1. Open https://github.com/nsram/lex1dx/actions/workflows/stress.yml
 #      (Actions, then "Stress (manual)").
 #   2. Click "Run workflow".
-#   3. Paste a commit SHA such as b5ae34f into `ref`.
+#   3. Paste the full 40-character commit SHA
+#      b5ae34f944d92e06e4cff32bd6863882d8292b2e into `ref`, or a branch name.
+#      A short SHA such as b5ae34f will not work.
 #   4. Leave Boost on, so libboost-dev is installed and the Boost.Sort path is
 #      the one that is built and checked.
 #
@@ -23,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Branch, tag or SHA to test (must contain cpp/stress)"
+        description: "Branch, tag or full 40-character SHA (short SHAs cannot be fetched; must contain cpp/stress)"
         required: true
         default: "dev-0.2.0-on-0.1.7"
       boost:
