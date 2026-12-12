@@ -22,3 +22,9 @@ For CRAN and library-hygiene compliance, lex1dx also removes unused
 std::cout/std::cerr diagnostics, the dead noise-fallback helper (and its
 std::random_device usage), unused local variable `lo`, unused binary-search iteration counter `cnt`, and replaces
 `assert(...)` / bare `throw;` with `std::runtime_error`.
+
+This copy reuses storage between SMAWK calls,
+represents contiguous columns by their first index and stride, and caches
+the incumbent comparison score. It preserves the vendored comparison and
+tie rules, including the interior-column incumbent initialization.
+The interval cost definition is moved to the header for inlining.

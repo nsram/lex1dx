@@ -9,15 +9,10 @@
 namespace lex::detail {
 
 namespace {
-// Parallel build of the unweighted, precision-0 Atoms. Bit-identical to the serial constructor by
-// construction: every floating-point reduction keeps the stock left-to-right order.
-//  * mean / center: stock's two serial passes, run on thread 0 while the other threads fault in the
-//    output arrays and count atom boundaries (integer work).
-//  * atom boundaries, start[], value[] (= sorted[first] - center, one subtraction), atom_id[]: pure
-//    functions of neighbouring elements, split into chunks with prefix offsets.
-//  * prefix_hi / prefix_lo: a running double-double sum whose every step depends on the previous
-//    one. It stays one serial pass over the elements in stock order (same instructions), reading
-//    atom_id / value that the parallel steps produced.
+// At precision zero, every atom member has the same canonical value. Once
+// the center is known, sorted[e] - center gives exactly the prefix input
+// even before atom_id and value have been written. Keep both reductions
+// left-to-right and overlap them with independent work on the other threads.
 void atoms_build_par(Atoms& a) {
     using lex::par::clk;
     lex::par::Prof* pf = lex::par::prof();
@@ -27,15 +22,9 @@ void atoms_build_par(Atoms& a) {
     lex::par::Pool& pool = lex::par::shared_pool(lex::par::effective_threads());
     const double* sv = a.sorted.data();
 
-    a.atom_id.reserve(N);
-    a.start.reserve(N + 1);
-    a.value.reserve(N);
-    a.prefix_hi.reserve(N + 1);
-    a.prefix_lo.reserve(N + 1);
-
     const auto t0 = clk::now();
-    // Region 1: thread 0 = centre chains; threads 1.. = page faults + boundary counts.
-    // With nt == 1 thread 0 does everything.
+    // Region 1. The caller computes the center. Each output vector has a
+    // single owner during resize, just as in the weighted constructor.
     const int nw = std::max(1, nt - 1);
     std::vector<int> cnt(static_cast<std::size_t>(nw), 0);
     double chain_s = 0;
@@ -46,15 +35,16 @@ void atoms_build_par(Atoms& a) {
         for (std::size_t i = lo; i < hi; ++i) c += (i == 0 || sv[i] != sv[i - 1]);
         cnt[static_cast<std::size_t>(w)] = c;
     };
-    auto fault_part = [&](int w) {
-        auto slice = [&](auto& vec, std::size_t len) {
-            using T = typename std::remove_reference_t<decltype(vec)>::value_type;
-            std::size_t lo, hi;
-            lex::par::part(len, nw, w, lo, hi);
-            lex::par::populate_range(vec.data() + lo, (hi - lo) * sizeof(T));
-        };
-        slice(a.atom_id, N); slice(a.start, N + 1); slice(a.value, N);
-        slice(a.prefix_hi, N + 1); slice(a.prefix_lo, N + 1);
+    auto allocate = [&](int w) {
+        for (int j = w; j < 5; j += nw) {
+            switch (j) {
+                case 0: a.prefix_hi.resize(N + 1); break;
+                case 1: a.prefix_lo.resize(N + 1); break;
+                case 2: a.value.resize(N); break;
+                case 3: a.atom_id.resize(N); break;
+                case 4: a.start.resize(N + 1); break;
+            }
+        }
     };
     double center = 0, m = 0;
     auto chains = [&] {
@@ -67,33 +57,26 @@ void atoms_build_par(Atoms& a) {
         center = m + c / n;
         chain_s = lex::par::secs(c0, clk::now());
     };
-    pool.run(std::max(nt, 1), [&](int t) {
-        if (nt <= 1) {
-            chains();
-            return;
+    pool.run(nt, [&](int t) {
+        if (t == 0) chains();
+        if (t != 0 || nt == 1) {
+            const int w = nt == 1 ? 0 : t - 1;
+            allocate(w);
+            count_part(w);
         }
-        if (t == 0) { chains(); return; }
-        fault_part(t - 1);
-        count_part(t - 1);
     });
-    if (nt <= 1) { for (int w = 0; w < nw; ++w) count_part(w); }
     a.mean_naive = m;
     a.center = center;
-    a.atom_id.resize(N);
-    a.start.resize(N + 1);
-    a.value.resize(N);
-    a.prefix_hi.resize(N + 1);
-    a.prefix_lo.resize(N + 1);
     const auto t1 = clk::now();
 
     std::vector<int> base(static_cast<std::size_t>(nw) + 1, 0);
     for (int w = 0; w < nw; ++w) base[static_cast<std::size_t>(w) + 1] = base[static_cast<std::size_t>(w)] + cnt[static_cast<std::size_t>(w)];
     const int d = base[static_cast<std::size_t>(nw)];
-    // Region 2: fill start, value, atom_id by chunk.
+    // Region 2. Build metadata by chunk alongside the serial prefix pass.
     int* start = a.start.data();
     double* value = a.value.data();
     int* atom_id = a.atom_id.data();
-    pool.run(nw, [&](int w) {
+    auto fill = [&](int w) {
         std::size_t lo, hi;
         lex::par::part(N, nw, w, lo, hi);
         int g = base[static_cast<std::size_t>(w)];
@@ -105,33 +88,46 @@ void atoms_build_par(Atoms& a) {
             }
             atom_id[i] = g - 1;
         }
+    };
+    double prefix_s = 0;
+    std::vector<double> fill_s(static_cast<std::size_t>(nw), 0.0);
+    auto prefix = [&] {
+        double* ph = a.prefix_hi.data();
+        double* pl = a.prefix_lo.data();
+        ph[0] = 0.0;
+        pl[0] = 0.0;
+        double hi = 0, lo = 0;
+        for (int e = 0; e < n; ++e) {
+            const double x = sv[e] - center;
+            const double t = hi + x; // TwoSum: t + err == hi + x exactly
+            const double bv = t - hi;
+            lo += (hi - (t - bv)) + (x - bv);
+            hi = t;
+            ph[e + 1] = hi;
+            pl[e + 1] = lo;
+        }
+    };
+    pool.run(nt, [&](int t) {
+        if (t == 0) {
+            prefix();
+            if (pf) prefix_s = lex::par::secs(t1, clk::now());
+        }
+        if (t != 0 || nt == 1) {
+            const int w = nt == 1 ? 0 : t - 1;
+            const auto started = pf ? clk::now() : t1;
+            fill(w);
+            if (pf) fill_s[static_cast<std::size_t>(w)] = lex::par::secs(started, clk::now());
+        }
     });
     start[d] = n;
     a.d = d;
     a.start.resize(static_cast<std::size_t>(d) + 1);
     a.value.resize(static_cast<std::size_t>(d));
-    const auto t2 = clk::now();
-
-    // Region 3 (serial, stock order): running double-double sum.
-    double* ph = a.prefix_hi.data();
-    double* pl = a.prefix_lo.data();
-    ph[0] = 0.0;
-    pl[0] = 0.0;
-    double hi = 0, lo = 0;
-    for (int e = 0; e < n; ++e) {
-        const double x = value[atom_id[e]];
-        const double t = hi + x; // TwoSum: t + err == hi + x exactly
-        const double bv = t - hi;
-        lo += (hi - (t - bv)) + (x - bv);
-        hi = t;
-        ph[e + 1] = hi;
-        pl[e + 1] = lo;
-    }
     if (pf) {
-        const auto t3 = clk::now();
+        // Fill and prefix now overlap. Record the longest worker's fill.
         pf->a_alloc += lex::par::secs(t0, t1);
-        pf->a_fill += lex::par::secs(t1, t2);
-        pf->a_prefix += lex::par::secs(t2, t3);
+        pf->a_fill += *std::max_element(fill_s.begin(), fill_s.end());
+        pf->a_prefix += prefix_s;
         pf->a_center += chain_s;
     }
 }

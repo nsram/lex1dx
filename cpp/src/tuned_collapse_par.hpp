@@ -3,8 +3,8 @@
 // Produces exactly the bounds of tuned_collapse() (tuned_collapse.hpp) for every thread count.
 // Why each step is exact:
 //  * costs: every cost is a pure function of (atom, left atom, right atom); the active list is kept
-//    as a sorted array `ids`, so prev/next of ids[i] are ids[i-1] / ids[i+1] (0 / d at the ends),
-//    exactly what the stock linked list holds at the start of a round.
+//    as sorted element offsets `ids` (the start[] values of the active atoms). Adjacent
+//    offsets, with sentinels 0 and a.n, give exactly the stock intervals.
 //  * threshold: stock takes std::nth_element's qi-th value, which is the qi-th order statistic and so
 //    independent of the algorithm. We find the same order statistic with an exact radix select on the
 //    order-preserving bit pattern of the costs.
@@ -137,7 +137,7 @@ static std::vector<int> par_tuned_collapse(const lex::detail::Atoms& a, int targ
         pool.run(nt, [&](int t) {
             std::size_t lo, hi;
             part(m, nt, t, lo, hi);
-            for (std::size_t i = lo; i < hi; ++i) ids[i] = static_cast<int>(i) + 1;
+            for (std::size_t i = lo; i < hi; ++i) ids[i] = a.start[i + 1];
         });
         if (pf) pf->c_cost += secs(t0, clk::now());
     }
@@ -161,14 +161,28 @@ static std::vector<int> par_tuned_collapse(const lex::detail::Atoms& a, int targ
             auto& hh = lh[static_cast<std::size_t>(t)];
             std::fill(hh.begin(), hh.end(), 0u);
             int nan = 0;
+            // The right interval is the next boundary's left interval. Reuse its
+            // mean, retaining the exact operation order of Atoms::merge_cost.
+            int left = lo ? ids[lo - 1] : 0;
+            int mid = ids[lo];
+            double mu = a.weighted ? 0.0 : a.mean(left, mid);
             for (std::size_t i = lo; i < hi; ++i) {
-                const int x = ids[i];
-                const int p = i ? ids[i - 1] : 0;
-                const int nx = i + 1 < m ? ids[i + 1] : d;
-                const double cv = a.merge_cost(a.start[p], a.start[x], a.start[nx]);
+                const int right = i + 1 < m ? ids[i + 1] : a.n;
+                double cv;
+                if (a.weighted) {
+                    cv = a.merge_cost(left, mid, right);
+                } else {
+                    const double next = a.mean(mid, right);
+                    const double na = mid - left, nb = right - mid;
+                    const double diff = mu - next;
+                    cv = na * nb / (na + nb) * diff * diff;
+                    mu = next;
+                }
                 costs[i] = cv;
                 if (cv != cv) nan = 1;
                 ++hh[okey(cv) >> 48];
+                left = mid;
+                mid = right;
             }
             nanflag[static_cast<std::size_t>(t)] = nan;
         });
@@ -190,23 +204,20 @@ static std::vector<int> par_tuned_collapse(const lex::detail::Atoms& a, int targ
         pool.run(nt, [&](int t) {
             std::size_t lo, hi;
             part(m, nt, t, lo, hi);
-            std::size_t run_len = 0, c = 0, ld = hi - lo;
-            bool lead_done = false;
+            // Within a run the merge bit alternates. An ineligible
+            // boundary resets it to zero. Only trailing parity is needed.
+            std::size_t first_false = lo;
+            while (first_false < hi && costs[first_false] <= thr) ++first_false;
+            std::size_t c = 0;
+            unsigned merged = 0;
             for (std::size_t i = lo; i < hi; ++i) {
-                if (costs[i] <= thr) {
-                    const bool mg = !(run_len & 1);
-                    flags[i] = mg;
-                    c += mg;
-                    ++run_len;
-                } else {
-                    flags[i] = 0;
-                    if (!lead_done) { ld = i - lo; lead_done = true; }
-                    run_len = 0;
-                }
+                merged = static_cast<unsigned>(costs[i] <= thr) & (merged ^ 1u);
+                flags[i] = static_cast<std::uint8_t>(merged);
+                c += merged;
             }
-            lead[static_cast<std::size_t>(t)] = ld;
+            lead[static_cast<std::size_t>(t)] = first_false - lo;
             cnt[static_cast<std::size_t>(t)] = c;
-            trail[static_cast<std::size_t>(t)] = run_len;
+            trail[static_cast<std::size_t>(t)] = merged;
             clen[static_cast<std::size_t>(t)] = hi - lo;
         });
         std::vector<char> flip(static_cast<std::size_t>(nt), 0);
@@ -242,17 +253,27 @@ static std::vector<int> par_tuned_collapse(const lex::detail::Atoms& a, int targ
                 const auto ti = static_cast<std::size_t>(t);
                 std::size_t lo, hi;
                 part(m, nt, t, lo, hi);
-                std::size_t rank = before[ti], w = off[ti];
-                const std::size_t lead_end = lo + lead[ti];
-                const bool fl = flip[ti];
-                for (std::size_t i = lo; i < hi; ++i) {
-                    bool mg = flags[i];
-                    if (fl && i < lead_end) mg = !mg;
-                    if (mg) {
-                        if (rank < cap) { ++rank; continue; }
-                        ++rank;
+                std::size_t w = off[ti];
+                const std::size_t end = off[ti + 1];
+                // Before reaching the cap a dropped item may be overwritten
+                // by the next survivor. Never write past this worker's range,
+                // including when its very last item is dropped.
+                const std::size_t removed = (hi - lo) - (end - w);
+                const std::size_t flip_end = lo + (flip[ti] ? lead[ti] : 0);
+                if (before[ti + 1] <= cap) {
+                    for (std::size_t i = lo; w < end; ++i) {
+                        ids2[w] = ids[i];
+                        w += 1u - (flags[i] ^ static_cast<unsigned>(i < flip_end));
                     }
-                    ids2[w++] = ids[i];
+                } else {
+                    std::size_t remaining = removed;
+                    for (std::size_t i = lo; i < hi; ++i) {
+                        if (remaining && (flags[i] ^ static_cast<unsigned>(i < flip_end))) {
+                            --remaining;
+                        } else {
+                            ids2[w++] = ids[i];
+                        }
+                    }
                 }
             });
             std::swap(ids, ids2);
@@ -271,10 +292,10 @@ static std::vector<int> par_tuned_collapse(const lex::detail::Atoms& a, int targ
         if (stats) { stats->passes += 1; stats->merges_per_pass.push_back(static_cast<int>(applied)); }
     }
 
-    // heap finish on a compact copy: node 0 is atom 0, node j >= 1 is atom ids[j-1], node m+1 is the end
+    // heap finish on a compact copy: node 0 starts at 0, node j >= 1 at ids[j-1], node m+1 is the end
     auto h0 = clk::now();
     std::vector<int> S(m + 2);
-    for (std::size_t j = 0; j <= m; ++j) S[j] = a.start[j == 0 ? 0 : ids[j - 1]];
+    for (std::size_t j = 1; j <= m; ++j) S[j] = ids[j - 1];
     S[m + 1] = a.n;
     std::vector<int> prv(m + 2), nxt(m + 2);
     for (std::size_t j = 0; j < m + 2; ++j) { prv[j] = static_cast<int>(j) - 1; nxt[j] = static_cast<int>(j) + 1; }

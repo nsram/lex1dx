@@ -163,101 +163,88 @@ double kmeans_wilber::get_actual_cost(size_t n, std::unique_ptr<kmeans_result> &
     return cost;
 }
 
-std::vector<size_t> kmeans_wilber::smawk_inner(std::vector<size_t> &columns, size_t e, std::vector<size_t> &rows) {
-    // base case.
-    size_t n = columns.size();
-    size_t result_size = (n + e - 1) / e;
+// Return indices into rows. Columns are contiguous in the original matrix,
+// so j0 + stride * j replaces the explicit columns vector at every depth.
+const std::vector<size_t>& kmeans_wilber::smawk_inner(
+        size_t j0, size_t width, size_t stride, const std::vector<size_t>& rows, size_t depth) {
+    const size_t count = 1 + (width - 1) / stride;
+    auto& level = levels[depth];
+    auto& minima = level.minima;
+    minima.resize(count);
     if (rows.size() == 1) {
-        // result is of length (n + e - 1)/e
-        return std::vector<size_t>(result_size, 0);
+        std::fill(minima.begin(), minima.end(), 0);
+        return minima;
     }
 
-    //reduce
-    std::vector<size_t> new_rows;
-    std::vector<size_t> translate;
-    if (result_size < rows.size()) {
+    const bool reduce = count < rows.size();
+    auto& map = level.translate;
+    auto& stack = level.reduced;
+    if (reduce) {
+        map.clear();
+        stack.clear();
         for (size_t i = 0; i < rows.size(); ++i) {
-            // I1: forall j in [0..new_rows.size() - 2]: g(new_rows[j], columns[e*j]) < g(new_rows[j+1], columns[e*j]).
-            // for (size_t j = 1; j < new_rows.size(); ++j) {
-            //     assert(g(new_rows[j-1], columns[e*(j-1)]) < g(new_rows[j], columns[e*(j-1)]));
-            // }
-            // I2: every column minima is either already in a row in new_rows OR
-            //                         it is in rows[j] where j >= i.
-            auto r = rows[i];
-            //&& (new_rows.size() - 1 + (rows.size() - i)) >= result_size
-            while (new_rows.size() &&
-                   g(r, columns[e * (new_rows.size() - 1)]) <= g(new_rows.back(), columns[e * (new_rows.size() - 1)])) {
-                new_rows.pop_back();
-                translate.pop_back();
+            const size_t row = rows[i];
+            while (!stack.empty()) {
+                const size_t col = j0 + stride * (stack.size() - 1);
+                if (!(g(row, col) <= g(stack.back(), col))) break;
+                stack.pop_back();
+                map.pop_back();
             }
-            if (e * new_rows.size() < n) { new_rows.push_back(r); translate.push_back(i); }
-        }
-    } else {
-        new_rows = rows;
-        for (size_t i = 0; i < rows.size(); ++i) translate.push_back(i);
-    }
-    // assert(new_rows.size() <= result_size); // new_row.size() = ceil(n/e)
-    // assert(new_rows.size());
-    if (result_size == 1) {
-        return std::vector<size_t>{translate[0]};
-    }
-    //recurse
-    std::vector<size_t> column_minima_rec = smawk_inner(columns, 2*e, new_rows);  // indexes in new_rows
-    // assert(column_minima_rec.size() == ((result_size + 1)/ 2));
-    std::vector<size_t> column_minima; // indexes in rows
-
-    //combine.
-    column_minima.push_back(translate[column_minima_rec[0]]);
-    for (size_t i = 1; i < column_minima_rec.size(); ++i) {
-        size_t from = column_minima_rec[i-1];  // index in new_rows
-        size_t to = column_minima_rec[i]; // index in new_rows
-        size_t new_column = (2 * i - 1); // 1, 3, 5..
-
-        // assert(column_minima.size() == new_column);
-
-        column_minima.push_back(from);
-        for (size_t r = from; r <= to; ++r) {
-            if (g(new_rows[r], columns[new_column*e]) <= g(rows[column_minima[new_column]], columns[new_column*e])) {
-                column_minima[new_column] = translate[r];
-            }
-        }
-        column_minima.push_back(translate[to]);
-    }
-    // assert(column_minima.size() == result_size || column_minima.size() == result_size - 1);
-    if (column_minima.size() < result_size) {
-        // assert(column_minima.size() == result_size - 1);
-        size_t from = column_minima_rec.back();
-        size_t new_column = column_minima.size();
-
-        column_minima.push_back(translate[from]);
-        for (size_t r = from; r < new_rows.size(); ++r) {
-            if (g(new_rows[r], columns[new_column*e]) <= g(rows[column_minima[new_column]], columns[new_column*e])) {
-                column_minima[new_column] = translate[r];
+            if (stack.size() < count) {
+                stack.push_back(row);
+                map.push_back(i);
             }
         }
     }
-    // assert(column_minima.size() == result_size);
-    return column_minima;
+    // When no reduction is needed, reuse the input and the identity mapping.
+    const auto& kept = reduce ? stack : rows;
+    auto original = [&](size_t i) { return reduce ? map[i] : i; };
+    if (count == 1) {
+        minima[0] = original(0);
+        return minima;
+    }
+
+    const auto& even = smawk_inner(j0, width, stride * 2, kept, depth + 1);
+    for (size_t i = 0; i < even.size(); ++i) minima[2*i] = original(even[i]);
+    for (size_t j = 1; j < count; j += 2) {
+        const size_t col = j0 + stride * j;
+        const size_t first = even[j / 2];
+        const bool tail = j + 1 == count;
+        const size_t last = tail ? kept.size() - 1 : even[j / 2 + 1];
+        // Preserve both incumbent choices of the vendored routine, including
+        // its untranslated first index for an interior column.
+        size_t best = tail ? original(first) : first;
+        double score = g(rows[best], col);
+        for (size_t r = first; r <= last; ++r) {
+            const double cand = g(kept[r], col);
+            if (cand <= score) {
+                best = original(r);
+                score = cand;
+            }
+        }
+        minima[j] = best;
+    }
+    return minima;
 }
 
-std::vector<double> kmeans_wilber::smawk(size_t i0, size_t i1, size_t j0, size_t j1, std::vector<size_t> &idxes) {
-    std::vector<size_t> rows, cols;
-    for (size_t i = i0; i <= i1; ++i) {
-        rows.push_back(i);
-    }
-    for (size_t j = j0; j <= j1; ++j) {
-        cols.push_back(j);
-    }
-    std::vector<size_t> column_minima = smawk_inner(cols, 1, rows); // indexes in rows.
-    std::vector<double> res(column_minima.size());
-    for (size_t i = 0; i < res.size(); ++i) {
-        res[i] = g(rows[column_minima[i]], cols[i]);
-        idxes.push_back(rows[column_minima[i]]);
-        if (res[i] == std::numeric_limits<double>::max()) {
+void kmeans_wilber::smawk(size_t i0, size_t i1, size_t j0, size_t j1) {
+    const size_t width = j1 - j0 + 1;
+    // Size the outer vector before recursing, so no level reference can
+    // be invalidated. At depth h there are ceil(width / 2^h) columns.
+    size_t depth_count = 1;
+    for (size_t w = width; w > 1; w = (w + 1) / 2) ++depth_count;
+    if (levels.size() < depth_count) levels.resize(depth_count);
+    row_ids.resize(i1 - i0 + 1);
+    for (size_t i = 0; i < row_ids.size(); ++i) row_ids[i] = i0 + i;
+    const auto& indices = smawk_inner(j0, width, 1, row_ids, 0);
+    argmins.resize(width);
+    minima_values.resize(width);
+    for (size_t j = 0; j < width; ++j) {
+        argmins[j] = row_ids[indices[j]];
+        minima_values[j] = g(argmins[j], j0 + j);
+        if (minima_values[j] == std::numeric_limits<double>::max())
             throw std::runtime_error("wilber smawk returned sentinel max value");
-        }
     }
-    return res;
 }
 /**
  * @return f[j] = smallest value in column j0 <= j <= j1 of submatrix G[i0:i1,j0:j1] all inclusive.
@@ -291,17 +278,16 @@ std::pair<double, size_t> kmeans_wilber::wilber(size_t n) {
         size_t p = std::min(2*c - r + 1, n);
         // step 2
         {
-            std::vector<size_t> bl;
-            std::vector<double> column_minima = smawk(r, c, c+1, p, bl);
+            smawk(r, c, c+1, p);
             for (size_t j = c+1; j <= p; ++j) {
-                f[j] = column_minima[j - ( c + 1)];
-                bestleft[j] = bl[j - ( c + 1)];
+                f[j] = minima_values[j - ( c + 1)];
+                bestleft[j] = argmins[j - ( c + 1)];
             }
         }
         // step 3
         if (c+1 <= p-1) {
-            std::vector<size_t> bl;
-            std::vector<double> H = smawk(c + 1, p - 1, c + 2, p, bl);
+            smawk(c + 1, p - 1, c + 2, p);
+            const auto& H = minima_values;
             // step 4
             size_t j0 = p+1;
             for (size_t j = p; j >= c+2; --j) {
@@ -312,7 +298,7 @@ std::pair<double, size_t> kmeans_wilber::wilber(size_t n) {
                 c = p;
             } else {
                 f[j0] = H[j0-(c+2)];
-                bestleft[j0] = bl[j0-(c+2)];
+                bestleft[j0] = argmins[j0-(c+2)];
                 r = c + 1;
                 c = j0;
             }

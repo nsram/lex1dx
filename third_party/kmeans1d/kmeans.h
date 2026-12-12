@@ -62,9 +62,17 @@ public:
 private:
     std::vector<double> smawk_naive(size_t i0, size_t i1, size_t j0, size_t j1, std::vector<size_t> &bl);
 
-    std::vector<size_t> smawk_inner(std::vector<size_t> &columns, size_t e,
-                                    std::vector<size_t> &rows);
-    std::vector<double> smawk(size_t i0, size_t i1, size_t j0, size_t j1, std::vector<size_t> &bl);
+    // Per-solver scratch. Each live recursive call owns one level. Keep its
+    // capacity across the two searches per block and all interpolation steps.
+    struct SmawkLevel {
+        std::vector<size_t> reduced, translate, minima;
+    };
+    std::vector<SmawkLevel> levels;
+    std::vector<size_t> row_ids, argmins;
+    std::vector<double> minima_values;
+    const std::vector<size_t>& smawk_inner(size_t j0, size_t width, size_t stride,
+                                           const std::vector<size_t>& rows, size_t depth);
+    void smawk(size_t i0, size_t i1, size_t j0, size_t j1);
 
     std::pair<double, size_t> wilber(size_t n);
 

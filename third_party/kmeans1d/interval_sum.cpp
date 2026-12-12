@@ -72,25 +72,6 @@ T interval_sum<T>::query_w(size_t i, size_t j) const {
 }
 
 /**
- * returns the cost of clustering points [start, i] into one cluster with L_2
- * norm.
- */
-template<typename T>
-T interval_sum<T>::cost_interval_l2(size_t start, size_t i) const {
-  if(i <= start){ return 0.0;}
-  T S = this->query(start, i+1);
-  T S2 = this->query_sq(start, i+1);
-  T W = this->query_w(start, i+1);
-  if (W == 0) return 0.0;
-  T interval_cost = S2 - (S * S) / W;
-  if(interval_cost < 0){
-    // numerical issues
-    return 0.0;
-  }
-  return interval_cost;
-}
-
-/**
  * Returns the mean of points[i..j], both included.
  */
 template<typename T>
